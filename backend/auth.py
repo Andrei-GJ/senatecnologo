@@ -52,3 +52,37 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     
     # Devolvemos el token generado
     return encoded_jwt
+
+
+# 4. Crear el Token de Restablecimiento de Contraseña (Vigencia 15 min por defecto).
+def create_password_reset_token(email: str, expires_delta: Optional[timedelta] = None) -> str:
+    """Genera un token JWT temporal específico para recuperación de contraseña."""
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
+
+    to_encode = {
+        "sub": email,
+        "type": "password_reset",
+        "exp": expire,
+    }
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+
+# 5. Validar el Token de Restablecimiento de Contraseña y extraer el correo electrónico.
+def verify_password_reset_token(token: str) -> Optional[str]:
+    """Valida la firma, tipo y expiración del token de recuperación, retornando el email."""
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        token_type = payload.get("type")
+        if token_type != "password_reset":
+            return None
+        email: str = payload.get("sub")
+        if not email:
+            return None
+        return email
+    except (JWTError, Exception):
+        return None
+

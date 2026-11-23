@@ -117,10 +117,23 @@ class AppointmentCreate(AppointmentBase):
     email: Optional[str] = None
     cedula: Optional[str] = None
     telefono: Optional[str] = None
+    patient_email: Optional[EmailStr] = None
+    patient_name: Optional[str] = None
+    patient_cedula: Optional[str] = None
+    patient_phone: Optional[str] = None
     dentist_id: Optional[int] = None
     auto_assign: Optional[bool] = False
+    client_notes: Optional[str] = None
 
-    @field_validator("full_name", mode="before")
+    @field_validator("patient_email", mode="before")
+    @classmethod
+    def normalize_patient_email(cls, v):
+        if v is None:
+            return None
+        v_str = str(v).strip().lower()
+        return v_str or None
+
+    @field_validator("full_name", "patient_name", mode="before")
     @classmethod
     def validate_appointment_full_name(cls, v):
         if v is None:
@@ -133,7 +146,7 @@ class AppointmentCreate(AppointmentBase):
             raise ValueError("El nombre completo debe contener exclusivamente letras y espacios (sin números ni símbolos extraños).")
         return v_str
 
-    @field_validator("cedula", mode="before")
+    @field_validator("cedula", "patient_cedula", "patient_phone", mode="before")
     @classmethod
     def validate_appointment_cedula(cls, v):
         if v is None:
@@ -147,11 +160,16 @@ class AppointmentCreate(AppointmentBase):
             raise ValueError("El número de cédula o teléfono debe contener entre 6 y 15 dígitos numéricos.")
         return v_str
 
-# Actualización de estado de la cita por parte del administrador
+# Actualización de estado de la cita por parte del administrador, doctor o paciente
 class AppointmentStatusUpdate(BaseModel):
     status: str
 
-# Respuesta enriquecida de citas para vistas de Paciente y Administrador
+# Solicitud de reprogramación de fecha y hora para una cita médica
+class AppointmentRescheduleRequest(BaseModel):
+    date: date_type
+    time: time_type
+
+# Respuesta enriquecida de citas para vistas de Paciente, Odontólogo y Administrador
 class AppointmentResponse(BaseModel):
     id: int
     client_id: int
@@ -166,11 +184,34 @@ class AppointmentResponse(BaseModel):
     time: Optional[str] = None
     status: str
     created_at: Optional[str] = None
+    client_notes: Optional[str] = None
+    dentist_notes: Optional[str] = None
+    admin_notes: Optional[str] = None
+    satisfaction_rating: Optional[int] = None
+    satisfaction_comment: Optional[str] = None
     access_token: Optional[str] = None
     token_type: Optional[str] = "bearer"
     user: Optional[User] = None
 
     model_config = {"from_attributes": True}
+
+# Esquema para actualización de observaciones según rol
+class AppointmentNotesUpdate(BaseModel):
+    client_notes: Optional[str] = None
+    dentist_notes: Optional[str] = None
+    admin_notes: Optional[str] = None
+
+# Esquema para calificar satisfacción del paciente (1 a 5)
+class AppointmentSatisfactionCreate(BaseModel):
+    rating: int
+    comment: Optional[str] = None
+
+    @field_validator("rating")
+    @classmethod
+    def validate_rating_range(cls, v):
+        if v < 1 or v > 5:
+            raise ValueError("El nivel de satisfacción debe estar entre 1 y 5 estrellas.")
+        return v
 
 # Solicitud para asignar odontólogo a una cita médica
 class AssignDentistRequest(BaseModel):
@@ -278,5 +319,14 @@ class ClinicInfoUpdate(BaseModel):
 class ClinicInfoResponse(ClinicInfoBase):
     id: int
     model_config = {"from_attributes": True}
+
+
+# ==================== 8. RECUPERACIÓN DE CONTRASEÑA ====================
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
 
 

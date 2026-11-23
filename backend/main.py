@@ -25,8 +25,28 @@ from database import engine, get_db
 from pdf_service import generate_appointment_pdf
 
 # 2. Instrucción a SQLAlchemy para que genere o detecte las tablas 
-# de la Base de Datos SQLite (dental_blanc.db) automáticamente.
+# de la Base de Datos automáticamente.
 models.Base.metadata.create_all(bind=engine)
+
+def ensure_order_columns(target_engine):
+    """Garantiza la existencia de las nuevas columnas de observaciones y satisfacción en PostgreSQL (Neon)."""
+    try:
+        from sqlalchemy import text
+        if target_engine.dialect.name == "postgresql":
+            with target_engine.connect() as conn:
+                for col_name, col_type in [
+                    ("client_notes", "TEXT"),
+                    ("dentist_notes", "TEXT"),
+                    ("admin_notes", "TEXT"),
+                    ("satisfaction_rating", "INTEGER"),
+                    ("satisfaction_comment", "TEXT"),
+                ]:
+                    conn.execute(text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {col_name} {col_type};"))
+                conn.commit()
+    except Exception as e:
+        print(f"Nota en verificación de columnas de orders: {e}")
+
+ensure_order_columns(engine)
 
 # 3. Inicialización del framework FastAPI con metadatos del proyecto
 app = FastAPI(title="API Clínica Dental Blanc", version="2.0")
@@ -112,8 +132,14 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 
 
 # Helper para formatear citas enriquecidas con datos del paciente, odontólogo y servicio
-def format_appointment(order: models.Order) -> dict:
-    return {
+# Aplica control estricto de visibilidad según el rol autenticado:
+# - El paciente ve sus notas (client_notes) y nivel de satisfacción si terminó la cita. NUNCA ve notas del doctor.
+# - El doctor ve lo que dijo el paciente (client_notes) y sus notas clínicas (dentist_notes). No ve la satisfacción.
+# - El administrador lo ve todo.
+def format_appointment(order: models.Order, current_user: Optional[models.User] = None) -> dict:
+    role = current_user.role if current_user else "patient"
+
+    data = {
         "id": order.id,
         "client_id": order.client_id,
         "client_name": order.client.full_name if order.client else "",
@@ -127,7 +153,32 @@ def format_appointment(order: models.Order) -> dict:
         "time": (order.time.strftime("%H:%M:%S") if order.time else None),
         "status": order.status,
         "created_at": order.created_at.isoformat() if order.created_at else None,
+        # Observaciones del cliente: disponibles para paciente, doctor y administrador
+        "client_notes": order.client_notes,
+        # Observaciones del odontólogo: ocultas para el paciente por confidencialidad clínica
+        "dentist_notes": None,
+        # Observaciones administrativas: solo administrador
+        "admin_notes": None,
+        # Nivel de satisfacción: reservado para paciente (y visualización administrativa)
+        "satisfaction_rating": None,
+        "satisfaction_comment": None,
     }
+
+    if role == "admin":
+        # Administrador ve todo el ecosistema
+        data["dentist_notes"] = order.dentist_notes
+        data["admin_notes"] = order.admin_notes
+        data["satisfaction_rating"] = order.satisfaction_rating
+        data["satisfaction_comment"] = order.satisfaction_comment
+    elif role == "dentist":
+        # Odontólogo ve lo que el paciente dijo y sus notas clínicas propias
+        data["dentist_notes"] = order.dentist_notes
+    elif role == "patient":
+        # Paciente ve su nivel de satisfacción si la cita fue completada (o si ya la calificó)
+        data["satisfaction_rating"] = order.satisfaction_rating
+        data["satisfaction_comment"] = order.satisfaction_comment
+
+    return data
 
 
 # ================= RUTAS: SISTEMA DE CUENTAS (USERS) =================
@@ -192,6 +243,77 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db:
         "token_type": "bearer",
         "user": user,
     }
+
+
+# ================= RUTAS: RECUPERACIÓN DE CONTRASEÑA =================
+
+# @app.post("/api/auth/forgot-password"): Solicitar restablecimiento de contraseña
+@app.post("/api/auth/forgot-password")
+@app.post("/api/forgot-password")
+def forgot_password(payload: schemas.ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """
+    Recibe el correo del usuario. Si está registrado, genera un token JWT
+    temporal de recuperación de 15 minutos de vigencia con claim específico.
+    """
+    email_limpio = str(payload.email).strip().lower()
+    user = db.query(models.User).filter(models.User.email == email_limpio).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró ningún usuario registrado con este correo electrónico.",
+        )
+
+    reset_token = auth.create_password_reset_token(email=user.email)
+    return {
+        "message": "Token de recuperación generado exitosamente. Úsalo para definir tu nueva contraseña.",
+        "reset_token": reset_token,
+        "email": user.email,
+    }
+
+
+# @app.post("/api/auth/reset-password"): Restablecer contraseña con token válido
+@app.post("/api/auth/reset-password")
+@app.post("/api/reset-password")
+def reset_password(payload: schemas.ResetPasswordRequest, db: Session = Depends(get_db)):
+    """
+    Recibe el token y la nueva contraseña. Valida el token con verify_password_reset_token,
+    exige una longitud mínima de 6 caracteres, aplica hash seguro y actualiza la contraseña en la base de datos.
+    """
+    token_str = (payload.token or "").strip()
+    if not token_str:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El token de recuperación es requerido.",
+        )
+
+    email = auth.verify_password_reset_token(token_str)
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El token de recuperación es inválido o ha expirado. Por favor solicita uno nuevo.",
+        )
+
+    new_password = (payload.new_password or "").strip()
+    if len(new_password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La nueva contraseña debe tener al menos 6 caracteres.",
+        )
+
+    user = db.query(models.User).filter(models.User.email == email).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="El usuario asociado a este token no existe o ha sido dado de baja.",
+        )
+
+    user.hashed_password = auth.get_password_hash(new_password)
+    db.commit()
+
+    return {
+        "message": "Contraseña actualizada exitosamente. Ya puedes iniciar sesión con tu nueva contraseña.",
+    }
+
 
 
 # @app.get("/api/me"): Endpoint protegido para resolver la identidad de sesión
@@ -421,8 +543,8 @@ def get_available_slots(
         hora_str = str(o.time)[:5]
         busy_slots[hora_str] = busy_slots.get(hora_str, 0) + 1
 
-    # Identificar paciente: por token de sesión o por correo de contacto en formulario
-    patient_user = current_user
+    # Identificar paciente: por token de sesión (si es paciente) o por correo de contacto en formulario
+    patient_user = current_user if (current_user and current_user.role == "patient") else None
     if not patient_user and email and "@" in email:
         patient_user = db.query(models.User).filter(models.User.email == email.strip().lower()).first()
 
@@ -461,6 +583,13 @@ def get_available_slots(
             "patient_appointment_today": None,
         }
 
+    # Si consulta un odontólogo logueado, excluir franjas donde él mismo ya tiene turno asignado
+    dentist_busy_hours = set()
+    if current_user and current_user.role == "dentist":
+        dentist_busy_hours = {
+            str(o.time)[:5] for o in active_orders if o.dentist_id == current_user.id
+        }
+
     # Calcular franjas que aún cuentan con cupo médico disponible
     # Si la clínica tiene N odontólogos y una hora tiene N turnos asignados, esa hora no se ofrece
     available_hours = []
@@ -468,6 +597,9 @@ def get_available_slots(
         for h in CLINIC_HOURS:
             # Si la consulta es para el día de hoy, descartar horas que ya pasaron
             if date == today_str and h <= current_time_str:
+                continue
+
+            if h in dentist_busy_hours:
                 continue
 
             ocupadas = busy_slots.get(h, 0)
@@ -483,8 +615,83 @@ def get_available_slots(
     }
 
 
+def _resolve_or_create_patient(
+    db: Session,
+    email_str: Optional[str],
+    full_name: Optional[str],
+    cedula: Optional[str],
+    default_password: str = "DentalBlanc2026!",
+) -> models.User:
+    """Busca un paciente existente por correo o cédula, o lo registra automáticamente."""
+    clean_name = full_name.strip() if full_name and full_name.strip() else None
+    clean_cedula = cedula.strip() if cedula and cedula.strip() else None
+
+    if email_str:
+        existing = db.query(models.User).filter(models.User.email == email_str).first()
+        if existing:
+            changed = False
+            if clean_cedula and not existing.cedula:
+                conflict = (
+                    db.query(models.User)
+                    .filter(models.User.cedula == clean_cedula, models.User.id != existing.id)
+                    .first()
+                )
+                if conflict:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"El documento de identidad {clean_cedula} ya está registrado con otro correo electrónico ({conflict.email}).",
+                    )
+                existing.cedula = clean_cedula
+                changed = True
+            if clean_name and (not existing.full_name or existing.full_name == "Paciente"):
+                existing.full_name = clean_name
+                changed = True
+            if changed:
+                db.commit()
+            return existing
+
+        if clean_cedula:
+            cedula_user = db.query(models.User).filter(models.User.cedula == clean_cedula).first()
+            if cedula_user:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"El documento de identidad {clean_cedula} ya está registrado con otro correo electrónico ({cedula_user.email}).",
+                )
+
+        client_name = clean_name if clean_name else email_str.split("@")[0].capitalize()
+        new_patient = models.User(
+            email=email_str,
+            full_name=client_name,
+            cedula=clean_cedula,
+            hashed_password=auth.get_password_hash(default_password),
+            role=models.UserRole.patient,
+            is_active=True,
+        )
+        db.add(new_patient)
+        db.commit()
+        db.refresh(new_patient)
+        return new_patient
+
+    if clean_cedula:
+        cedula_user = db.query(models.User).filter(models.User.cedula == clean_cedula).first()
+        if cedula_user:
+            if clean_name and (not cedula_user.full_name or cedula_user.full_name == "Paciente"):
+                cedula_user.full_name = clean_name
+                db.commit()
+            return cedula_user
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No existe un paciente registrado con esa cédula. Por favor ingresa también su correo electrónico para registrarlo.",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Debes proporcionar el correo electrónico o cédula del paciente.",
+    )
+
+
 # @app.post("/api/appointments"): Confirmación de una nueva cita. 
-# Admite usuarios autenticados o agendamiento directo sin fricción con auto-registro y asignación automática de doctor.
+# Admite usuarios autenticados (pacientes, doctores o administradores) o agendamiento directo sin fricción.
 @app.post("/api/appointments", response_model=schemas.AppointmentResponse)
 def create_appointment(
     appointment: schemas.AppointmentCreate, 
@@ -496,7 +703,10 @@ def create_appointment(
     if not service:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El servicio odontológico solicitado figura como no disponible.")
 
-    # B. Resolver paciente: si ya está logueado se usa; si no, se busca o auto-registra sin fricción
+    # B. Resolver paciente:
+    # - Sin sesión: busca o auto-registra paciente sin fricción y genera token
+    # - Doctor o Admin: si envía datos de paciente (patient_email/patient_cedula/etc.), busca o crea el paciente
+    # - Paciente autenticado: usa su propio perfil
     client_user = current_user
     new_token = None
 
@@ -515,45 +725,37 @@ def create_appointment(
                 detail="El correo electrónico ingresado no tiene un formato válido."
             )
 
-        existing = db.query(models.User).filter(models.User.email == email_str).first()
-        if existing:
-            client_user = existing
-            if appointment.full_name and (not existing.full_name or existing.full_name == "Paciente"):
-                existing.full_name = appointment.full_name.strip()
-            if appointment.cedula and not existing.cedula:
-                existing.cedula = appointment.cedula.strip()
-            db.commit()
-        else:
-            if appointment.cedula:
-                cedula_user = db.query(models.User).filter(models.User.cedula == appointment.cedula.strip()).first()
-                if cedula_user:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"El documento de identidad {appointment.cedula} ya está registrado con otro correo electrónico ({cedula_user.email})."
-                    )
-
-            client_name = (
-                appointment.full_name.strip()
-                if appointment.full_name and appointment.full_name.strip()
-                else email_str.split("@")[0].capitalize()
-            )
-            client_user = models.User(
-                email=email_str,
-                full_name=client_name,
-                cedula=appointment.cedula.strip() if appointment.cedula else None,
-                hashed_password=auth.get_password_hash("DentalBlanc123!"),
-                role=models.UserRole.patient,
-                is_active=True,
-            )
-            db.add(client_user)
-            db.commit()
-            db.refresh(client_user)
+        client_user = _resolve_or_create_patient(
+            db=db,
+            email_str=email_str,
+            full_name=appointment.full_name,
+            cedula=appointment.cedula,
+            default_password="DentalBlanc123!",
+        )
 
         # Token JWT para auto-login del paciente en frontend
         access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
         new_token = auth.create_access_token(
             data={"sub": client_user.email}, expires_delta=access_token_expires
         )
+    elif current_user.role in ["dentist", "admin"]:
+        p_email = (appointment.patient_email or appointment.email or "").strip().lower() or None
+        p_name = (appointment.patient_name or appointment.full_name or "").strip() or None
+        p_cedula = (appointment.patient_cedula or appointment.cedula or "").strip() or None
+
+        if p_email or p_cedula:
+            if p_email and ("@" not in p_email or "." not in p_email):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El correo electrónico del paciente no tiene un formato válido."
+                )
+            client_user = _resolve_or_create_patient(
+                db=db,
+                email_str=p_email,
+                full_name=p_name,
+                cedula=p_cedula,
+                default_password="DentalBlanc2026!",
+            )
 
     # C. Validación de horario de atención clínica (07:00 a 19:00) y fecha futura
     if appointment.time < time(7, 0) or appointment.time > time(19, 0):
@@ -647,6 +849,18 @@ def create_appointment(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"El Dr(a). {assigned_dentist.full_name} ya tiene un turno agendado para el {appointment.date} a las {appointment.time}. Por favor selecciona otro horario o especialista.",
             )
+    elif current_user and current_user.role == "dentist":
+        assigned_dentist = next((d for d in active_dentists if d.id == current_user.id), None)
+        if not assigned_dentist:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tu perfil odontológico no se encuentra activo para agendar citas.",
+            )
+        if assigned_dentist.id in busy_dentist_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Ya tienes un turno agendado en tu agenda para el {appointment.date} a las {str(appointment.time)[:5]}. Por favor selecciona otro horario.",
+            )
     elif appointment.auto_assign or current_user is None:
         if not active_dentists:
             raise HTTPException(
@@ -665,14 +879,15 @@ def create_appointment(
 
         assigned_dentist = available_dentists[0]
 
-    # D. Creamos la orden con doctor asignado
+    # D. Creamos la orden con doctor asignado y observaciones si fueron provistas
     new_order = models.Order(
         client_id=client_user.id,
         dentist_id=assigned_dentist.id if assigned_dentist else None,
         service_id=appointment.service_id,
         date=appointment.date,
         time=appointment.time,
-        status="pending"
+        status="pending",
+        client_notes=appointment.client_notes.strip() if appointment.client_notes and appointment.client_notes.strip() else None,
     )
 
     db.add(new_order)
@@ -684,7 +899,7 @@ def create_appointment(
     new_order.service = service
     new_order.dentist = assigned_dentist
 
-    res = format_appointment(new_order)
+    res = format_appointment(new_order, current_user or client_user)
     if new_token:
         res["access_token"] = new_token
         res["token_type"] = "bearer"
@@ -714,7 +929,7 @@ def get_appointments(db: Session = Depends(get_db), current_user: models.User = 
     else:
         rows = query.filter(models.Order.client_id == current_user.id).order_by(models.Order.date.desc(), models.Order.time.desc()).all()
 
-    return [format_appointment(r) for r in rows]
+    return [format_appointment(r, current_user) for r in rows]
 
 
 # @app.patch("/api/appointments/{appointment_id}/assign-dentist"): Asignar odontólogo a una cita médica
@@ -776,10 +991,10 @@ def assign_dentist(
     order.dentist = dentist
     db.commit()
     db.refresh(order)
-    return format_appointment(order)
+    return format_appointment(order, current_user)
 
 
-# @app.patch("/api/appointments/{appointment_id}/cancel"): Cancelación de cita por paciente o admin
+# @app.patch("/api/appointments/{appointment_id}/cancel"): Cancelación de cita por paciente, odontólogo asignado o admin
 @app.patch("/api/appointments/{appointment_id}/cancel", response_model=schemas.AppointmentResponse)
 def cancel_appointment(
     appointment_id: int,
@@ -799,7 +1014,18 @@ def cancel_appointment(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada.")
 
-    if current_user.role != "admin" and order.client_id != current_user.id:
+    if current_user.role == "admin":
+        pass
+    elif current_user.role == "dentist":
+        if order.dentist_id and order.dentist_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No tienes permisos para cancelar esta cita.",
+            )
+        if not order.dentist_id:
+            order.dentist_id = current_user.id
+            order.dentist = current_user
+    elif order.client_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="No tienes permisos para cancelar esta cita.",
@@ -808,10 +1034,10 @@ def cancel_appointment(
     order.status = "cancelled"
     db.commit()
     db.refresh(order)
-    return format_appointment(order)
+    return format_appointment(order, current_user)
 
 
-# @app.patch("/api/appointments/{appointment_id}/status"): Actualización de estado de cita por admin
+# @app.patch("/api/appointments/{appointment_id}/status"): Actualización de estado de cita (autonomía para admin, doctor y paciente en sus propias citas)
 @app.patch("/api/appointments/{appointment_id}/status", response_model=schemas.AppointmentResponse)
 def update_appointment_status(
     appointment_id: int,
@@ -819,10 +1045,10 @@ def update_appointment_status(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    if current_user.role != "admin":
+    if current_user.role not in ["admin", "dentist", "patient"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Se requieren permisos de administrador para cambiar el estado de citas.",
+            detail="Se requieren permisos de administrador u odontólogo asignado para cambiar el estado de citas.",
         )
 
     if payload.status not in VALID_APPOINTMENT_STATUSES:
@@ -844,10 +1070,258 @@ def update_appointment_status(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada.")
 
+    if current_user.role == "patient":
+        if order.client_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No tienes permisos para modificar el estado de esta cita.",
+            )
+        if payload.status not in ["completed", "cancelled"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Se requieren permisos de administrador u odontólogo para asignar este estado. Como paciente solo puedes completar o cancelar tus propias citas.",
+            )
+
+    if current_user.role == "dentist":
+        if order.dentist_id and order.dentist_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo puedes modificar el estado de citas médicas asignadas a ti.",
+            )
+        # Si la cita no tenía odontólogo asignado, se le asigna de inmediato al doctor que atiende la consulta
+        if not order.dentist_id:
+            order.dentist_id = current_user.id
+            order.dentist = current_user
+
+        if payload.status not in ["confirmed", "completed", "cancelled"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El odontólogo tiene autonomía para confirmar, completar o cancelar la atención de la cita.",
+            )
+
     order.status = payload.status
     db.commit()
     db.refresh(order)
-    return format_appointment(order)
+    return format_appointment(order, current_user)
+
+
+# @app.patch("/api/appointments/{appointment_id}/reschedule"): Reprogramación de fecha y hora (solo admin u odontólogo)
+@app.patch("/api/appointments/{appointment_id}/reschedule", response_model=schemas.AppointmentResponse)
+def reschedule_appointment(
+    appointment_id: int,
+    payload: schemas.AppointmentRescheduleRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if current_user.role == "patient":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Los pacientes no tienen permitido reprogramar citas directamente; deben comunicarse con la clínica o solicitar asistencia.",
+        )
+
+    if current_user.role not in ["admin", "dentist"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No tienes permisos para reprogramar citas médicas.",
+        )
+
+    order = (
+        db.query(models.Order)
+        .options(
+            joinedload(models.Order.client),
+            joinedload(models.Order.service),
+            joinedload(models.Order.dentist),
+        )
+        .filter(models.Order.id == appointment_id)
+        .first()
+    )
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada.")
+
+    if current_user.role == "dentist":
+        if order.dentist_id and order.dentist_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo puedes reprogramar citas médicas asignadas a ti.",
+            )
+        if not order.dentist_id:
+            order.dentist_id = current_user.id
+            order.dentist = current_user
+
+    if payload.time < time(7, 0) or payload.time > time(19, 0):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El horario de atención odontológica es de 07:00 a 19:00.",
+        )
+
+    now_bogota = datetime.now(BOGOTA_TZ)
+    today_date = now_bogota.date()
+    current_time = now_bogota.time()
+
+    if payload.date < today_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No es posible reprogramar citas en fechas pasadas.",
+        )
+
+    if payload.date == today_date and payload.time <= current_time:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"La hora seleccionada ({str(payload.time)[:5]}) ya ha pasado el día de hoy. Por favor selecciona una hora futura.",
+        )
+
+    # Validar colisión del odontólogo asignado en la nueva fecha y hora
+    if order.dentist_id:
+        dentist_conflict = (
+            db.query(models.Order)
+            .filter(
+                models.Order.id != order.id,
+                models.Order.dentist_id == order.dentist_id,
+                models.Order.date == payload.date,
+                models.Order.time == payload.time,
+                models.Order.status != "cancelled",
+            )
+            .first()
+        )
+        if dentist_conflict:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"El odontólogo asignado ya tiene la cita #{dentist_conflict.id} programada para el {payload.date} a las {str(payload.time)[:5]}.",
+            )
+
+    # Validar colisión del paciente en esa misma fecha y hora
+    patient_conflict = (
+        db.query(models.Order)
+        .filter(
+            models.Order.id != order.id,
+            models.Order.client_id == order.client_id,
+            models.Order.date == payload.date,
+            models.Order.time == payload.time,
+            models.Order.status != "cancelled",
+        )
+        .first()
+    )
+    if patient_conflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"El paciente ya tiene otra cita (#{patient_conflict.id}) programada para el {payload.date} a las {str(payload.time)[:5]}.",
+        )
+
+    order.date = payload.date
+    order.time = payload.time
+    if order.status == "cancelled":
+        order.status = "pending"
+
+    db.commit()
+    db.refresh(order)
+    return format_appointment(order, current_user)
+
+
+# @app.patch("/api/appointments/{appointment_id}/notes"): Actualización de observaciones con separación estricta por rol
+@app.patch("/api/appointments/{appointment_id}/notes", response_model=schemas.AppointmentResponse)
+def update_appointment_notes(
+    appointment_id: int,
+    payload: schemas.AppointmentNotesUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    order = (
+        db.query(models.Order)
+        .options(
+            joinedload(models.Order.client),
+            joinedload(models.Order.service),
+            joinedload(models.Order.dentist),
+        )
+        .filter(models.Order.id == appointment_id)
+        .first()
+    )
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada.")
+
+    # Control de acceso y separación de roles
+    if current_user.role == "patient":
+        if order.client_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No tienes permisos para modificar las observaciones de esta cita.",
+            )
+        # El paciente únicamente puede editar sus notas (client_notes)
+        if payload.client_notes is not None:
+            order.client_notes = payload.client_notes.strip() if payload.client_notes.strip() else None
+
+    elif current_user.role == "dentist":
+        if order.dentist_id != current_user.id and current_user.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo el odontólogo asignado a esta cita puede registrar observaciones clínicas.",
+            )
+        # El odontólogo únicamente puede editar sus notas clínicas (dentist_notes)
+        if payload.dentist_notes is not None:
+            order.dentist_notes = payload.dentist_notes.strip() if payload.dentist_notes.strip() else None
+
+    elif current_user.role == "admin":
+        # Administrador puede registrar o ajustar notas de cualquier canal
+        if payload.admin_notes is not None:
+            order.admin_notes = payload.admin_notes.strip() if payload.admin_notes.strip() else None
+        if payload.dentist_notes is not None:
+            order.dentist_notes = payload.dentist_notes.strip() if payload.dentist_notes.strip() else None
+        if payload.client_notes is not None:
+            order.client_notes = payload.client_notes.strip() if payload.client_notes.strip() else None
+    else:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Rol sin autorización para observaciones.")
+
+    db.commit()
+    db.refresh(order)
+    return format_appointment(order, current_user)
+
+
+# @app.post("/api/appointments/{appointment_id}/satisfaction"): Registro de nivel de satisfacción del paciente
+# Restricción: La satisfacción solo la registra el paciente y apenas termine una cita (completed).
+@app.post("/api/appointments/{appointment_id}/satisfaction", response_model=schemas.AppointmentResponse)
+def submit_appointment_satisfaction(
+    appointment_id: int,
+    payload: schemas.AppointmentSatisfactionCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    if current_user.role != "patient":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="La calificación de satisfacción es exclusiva para pacientes.",
+        )
+
+    order = (
+        db.query(models.Order)
+        .options(
+            joinedload(models.Order.client),
+            joinedload(models.Order.service),
+            joinedload(models.Order.dentist),
+        )
+        .filter(models.Order.id == appointment_id)
+        .first()
+    )
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cita no encontrada.")
+
+    if order.client_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No tienes permisos para calificar esta cita.",
+        )
+
+    # Requisito clave: apenas termine una cita (status completed)
+    if order.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El nivel de satisfacción únicamente puede calificarse una vez finalizada la atención clínica (cita completada).",
+        )
+
+    order.satisfaction_rating = payload.rating
+    order.satisfaction_comment = payload.comment.strip() if payload.comment and payload.comment.strip() else None
+
+    db.commit()
+    db.refresh(order)
+    return format_appointment(order, current_user)
 
 
 # @app.get("/api/appointments/{appointment_id}/pdf"): Descarga del comprobante oficial de cita médica

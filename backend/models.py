@@ -115,6 +115,15 @@ class Order(Base):
     # Estado que apunta a la tabla de catálogo 'service_statuses'
     status = Column(String, ForeignKey("service_statuses.name"), default="pending")
 
+    # Observaciones por rol
+    client_notes = Column(String, nullable=True)    # Observaciones provistas por el paciente
+    dentist_notes = Column(String, nullable=True)   # Observaciones clínicas provistas por el odontólogo
+    admin_notes = Column(String, nullable=True)     # Observaciones administrativas provistas por el admin
+
+    # Nivel de satisfacción (Solo paciente al finalizar cita)
+    satisfaction_rating = Column(Integer, nullable=True) # 1 a 5
+    satisfaction_comment = Column(String, nullable=True)
+
     # Fecha de creación de la orden
     created_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc))
 

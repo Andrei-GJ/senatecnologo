@@ -37,6 +37,8 @@ export function FormularioCita({
   nombrePaciente,
   emailPaciente,
   cedulaPaciente,
+  telefonoPaciente,
+  observacionesPaciente,
   estado,
   mensajeError,
   citaExitosa,
@@ -50,8 +52,13 @@ export function FormularioCita({
   alCambiarNombre,
   alCambiarEmail,
   alCambiarCedula,
+  alCambiarTelefono,
+  alCambiarObservaciones,
   alEnviar,
 }) {
+  const esDoctor = sesionActiva && usuario?.role === 'dentist';
+  const esAdmin = sesionActiva && usuario?.role === 'admin';
+  const esStaffClinico = esDoctor || esAdmin;
   const totalDentistas = disponibilidadHoraria?.total_dentists || 0;
   const busySlots = disponibilidadHoraria?.busy_slots || {};
   const horasDisponiblesBackend = disponibilidadHoraria?.available_hours;
@@ -96,13 +103,25 @@ export function FormularioCita({
           </svg>
         </div>
         <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight text-center">
-          Agenda tu Cita Odontológica
+          {esStaffClinico ? 'Agendar Cita para Paciente' : 'Agenda tu Cita Odontológica'}
         </h2>
         <p className="mt-1 text-sm text-slate-600 font-medium">
-          {sesionActiva
+          {esDoctor
+            ? `Agenda médica directa • Dr(a). ${usuario?.full_name || 'Odontólogo'}`
+            : esAdmin
+            ? `Agendamiento administrativo • ${usuario?.full_name || 'Administrador'}`
+            : sesionActiva
             ? `Agendando para: ${usuario?.full_name || 'Paciente'} (${usuario?.email || ''})`
             : 'Agendamiento rápido en un solo paso • Sin necesidad de registrar cuenta previamente'}
         </p>
+        {esDoctor && (
+          <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-teal-50 border border-teal-200 px-4 py-1.5 text-xs font-bold text-teal-800">
+            <svg className="w-3.5 h-3.5 text-teal-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
+            </svg>
+            <span>La cita quedará agendada a tu nombre como doctor tratante</span>
+          </div>
+        )}
       </header>
 
       <form onSubmit={alEnviar} className="space-y-5">
@@ -169,7 +188,7 @@ export function FormularioCita({
                   {!fechaCita
                     ? '-- Primero selecciona una fecha de consulta --'
                     : citaExistentePaciente
-                    ? `-- Ya tienes cita programada para hoy (${citaExistentePaciente.time}) --`
+                    ? `-- El paciente ya tiene cita programada para hoy (${citaExistentePaciente.time}) --`
                     : horariosDisponibles.length === 0
                     ? '-- No hay disponibilidad médica para esta fecha --'
                     : '-- Selecciona horario de atención --'}
@@ -211,14 +230,117 @@ export function FormularioCita({
                 <line x1="12" y1="8" x2="12" y2="12" />
                 <line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>
-              <span>Ya tienes una consulta agendada para el {fechaCita}</span>
+              <span>
+                {esStaffClinico
+                  ? `Este paciente ya tiene una consulta agendada para el ${fechaCita}`
+                  : `Ya tienes una consulta agendada para el ${fechaCita}`}
+              </span>
             </div>
             <p>
-              Tienes el <strong>Turno #{citaExistentePaciente.id}</strong> programado a las <strong>{citaExistentePaciente.time}</strong> con el <strong>{citaExistentePaciente.dentist}</strong>.
+              {esStaffClinico ? 'El paciente tiene el ' : 'Tienes el '}
+              <strong>Turno #{citaExistentePaciente.id}</strong> programado a las <strong>{citaExistentePaciente.time}</strong> con el <strong>{citaExistentePaciente.dentist}</strong>.
             </p>
             <p className="text-[11px] text-amber-700">
-              Por política de la clínica, solo se permite una consulta por paciente al día para garantizar una atención adecuada. Si deseas cancelarla o reprogramarla, dirígete a Mis Citas.
+              Por política de la clínica, solo se permite una consulta por paciente al día para garantizar una atención adecuada.
             </p>
+          </div>
+        )}
+
+        {/* Datos del Paciente a Atender (Cuando agenda un Doctor o Administrador) */}
+        {esStaffClinico && (
+          <div className="rounded-2xl border-2 border-sky-200 bg-sky-50/60 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-extrabold text-sky-900 uppercase tracking-wider">
+                  Datos del Paciente a Atender
+                </span>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Si el paciente ya existe por correo o cédula se asociará automáticamente; de lo contrario se creará su ficha de paciente.
+                </p>
+              </div>
+              {esDoctor && (
+                <span className="text-[11px] font-bold text-teal-800 bg-teal-100/80 px-2.5 py-1 rounded-lg border border-teal-200">
+                  Doctor tratante: {usuario?.full_name}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Nombre Completo del Paciente
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={80}
+                  placeholder="Ej: Laura Martínez"
+                  value={nombrePaciente}
+                  onChange={(e) => {
+                    const soloLetras = e.target.value.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s'.-]/g, '');
+                    alCambiarNombre({ target: { value: soloLetras } });
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100 shadow-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Cédula / Documento
+                </label>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  required
+                  minLength={6}
+                  maxLength={15}
+                  placeholder="Solo números (ej: 1020304050)"
+                  value={cedulaPaciente}
+                  onChange={(e) => {
+                    const soloDigitos = e.target.value.replace(/\D/g, '');
+                    alCambiarCedula({ target: { value: soloDigitos } });
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100 shadow-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Correo Electrónico del Paciente
+                </label>
+                <input
+                  type="email"
+                  required
+                  placeholder="paciente@ejemplo.com"
+                  value={emailPaciente}
+                  onChange={alCambiarEmail}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100 shadow-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Teléfono del Paciente
+                </label>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  required
+                  minLength={6}
+                  maxLength={15}
+                  placeholder="Ej: 3001234567"
+                  value={telefonoPaciente || ''}
+                  onChange={(e) => {
+                    const soloDigitos = e.target.value.replace(/\D/g, '');
+                    if (alCambiarTelefono) alCambiarTelefono({ target: { value: soloDigitos } });
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100 shadow-xs"
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -290,6 +412,22 @@ export function FormularioCita({
           </div>
         )}
 
+        {/* Observaciones iniciales del paciente (opcional) */}
+        <div className="pt-2 space-y-1.5">
+          <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center justify-between">
+            <span>Observaciones o motivo de consulta (opcional)</span>
+            <span className="text-slate-400 font-normal lowercase">visible para tu odontólogo</span>
+          </label>
+          <textarea
+            rows={2}
+            maxLength={500}
+            placeholder="Describe si tienes alguna molestia específica, tratamiento previo o indicación para el odontólogo..."
+            value={observacionesPaciente || ''}
+            onChange={alCambiarObservaciones}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-100 shadow-xs resize-none"
+          />
+        </div>
+
         {/* Botón de Confirmación Directa */}
         <button 
           type="submit" 
@@ -324,7 +462,11 @@ export function FormularioCita({
                   onClick={onVerMisCitas}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white font-bold text-xs hover:bg-emerald-800 transition-colors shadow-xs cursor-pointer"
                 >
-                  Ver Mi Turno en Mis Citas →
+                  {esDoctor
+                    ? 'Ver en Mi Agenda Médica →'
+                    : esAdmin
+                    ? 'Ir al Panel Administrativo →'
+                    : 'Ver Mi Turno en Mis Citas →'}
                 </button>
               </div>
             )}

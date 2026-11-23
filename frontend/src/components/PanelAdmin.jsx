@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { ModalReprogramacion } from './ModalReprogramacion';
 
 // Formato de moneda para Colombia (COP)
 function formatearPrecio(precio) {
@@ -103,6 +104,10 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
   const [idEnProceso, setIdEnProceso] = useState(null);
   const [asignandoId, setAsignandoId] = useState(null);
   const [descargandoPdfId, setDescargandoPdfId] = useState(null);
+  const [citaObservaciones, setCitaObservaciones] = useState(null);
+  const [citaAReprogramar, setCitaAReprogramar] = useState(null);
+  const [reprogramando, setReprogramando] = useState(false);
+  const [errorReprogramacion, setErrorReprogramacion] = useState(null);
 
   // Estado para gestión del Cuadro Médico de Odontólogos
   const [modalDoctor, setModalDoctor] = useState(false);
@@ -426,6 +431,69 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
       setError(err.message);
     } finally {
       setIdEnProceso(null);
+    }
+  }
+
+  // Reprogramar fecha y hora de una cita desde el panel administrativo
+  async function reprogramarCitaAdmin(citaId, nuevaFecha, nuevaHora) {
+    setReprogramando(true);
+    setErrorReprogramacion(null);
+    try {
+      const res = await fetch(`${apiBaseUrl}/appointments/${citaId}/reschedule`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ date: nuevaFecha, time: nuevaHora }),
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || 'Error al reprogramar la cita.');
+      }
+
+      const citaActualizada = await res.json();
+      setCitas(prev => prev.map(c => (c.id === citaActualizada.id ? citaActualizada : c)));
+      setCitaAReprogramar(null);
+      setMensajeExito(
+        `Cita #${citaActualizada.id} (${citaActualizada.client_name}) reprogramada para el ${citaActualizada.date} a las ${String(citaActualizada.time).slice(0, 5)}.`
+      );
+      setTimeout(() => setMensajeExito(null), 5000);
+    } catch (err) {
+      setErrorReprogramacion(err.message || 'No fue posible reprogramar la cita.');
+    } finally {
+      setReprogramando(false);
+    }
+  }
+
+  // Actualizar observaciones administrativas de la clínica
+  async function guardarNotasAdmin(citaId, adminNotes) {
+    setError(null);
+    try {
+      const res = await fetch(`${apiBaseUrl}/appointments/${citaId}/notes`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ admin_notes: adminNotes }),
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || 'Error al guardar notas administrativas.');
+      }
+
+      const citaActualizada = await res.json();
+      setCitas(prev => prev.map(c => (c.id === citaActualizada.id ? citaActualizada : c)));
+      setCitaObservaciones(citaActualizada);
+      setMensajeExito(`Notas administrativas de la cita #${citaId} guardadas.`);
+      setTimeout(() => setMensajeExito(null), 4000);
+      return true;
+    } catch (err) {
+      setError(err.message || 'No fue posible guardar notas administrativas.');
+      return false;
     }
   }
 
@@ -1010,6 +1078,24 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
                           </td>
                           <td className="py-4 px-4 text-right">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {/* Ver observaciones de todos los roles y nivel de satisfacción */}
+                              <button
+                                type="button"
+                                onClick={() => setCitaObservaciones(cita)}
+                                className="px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold text-[11px] transition-colors border border-sky-200/80 flex items-center gap-1 cursor-pointer"
+                                title="Ver observaciones completas y nivel de satisfacción"
+                              >
+                                <svg className="w-3.5 h-3.5 text-sky-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
+                                </svg>
+                                <span>Obs</span>
+                                {Boolean(cita.satisfaction_rating) && (
+                                  <span className="px-1 py-0.2 rounded-full bg-amber-100 text-amber-900 font-extrabold text-[10px]">
+                                    {cita.satisfaction_rating}★
+                                  </span>
+                                )}
+                              </button>
+
                               {/* Descargar comprobante PDF */}
                               <button
                                 type="button"
@@ -1035,7 +1121,7 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
                                 </button>
                               )}
 
-                              {cita.status === 'confirmed' && (
+                              {(cita.status === 'pending' || cita.status === 'confirmed') && (
                                 <button
                                   type="button"
                                   onClick={() => actualizarEstado(cita.id, 'completed')}
@@ -1043,6 +1129,20 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
                                   className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-bold text-[11px] transition-colors border border-emerald-200/60 disabled:opacity-50 cursor-pointer"
                                 >
                                   Completar
+                                </button>
+                              )}
+
+                              {cita.status !== 'completed' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setErrorReprogramacion(null);
+                                    setCitaAReprogramar(cita);
+                                  }}
+                                  disabled={enProceso}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold text-[11px] transition-colors border border-amber-200/70 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Reprogramar
                                 </button>
                               )}
 
@@ -1863,6 +1963,213 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
         </div>
       )}
 
+      {/* Modal Integral de Observaciones y Nivel de Satisfacción (Admin lo ve todo) */}
+      <ModalObservacionesAdmin
+        cita={citaObservaciones}
+        onCerrar={() => setCitaObservaciones(null)}
+        onGuardarAdminNotes={guardarNotasAdmin}
+      />
+
+      {/* Modal de Reprogramación de Cita */}
+      <ModalReprogramacion
+        cita={citaAReprogramar}
+        onCerrar={() => {
+          setCitaAReprogramar(null);
+          setErrorReprogramacion(null);
+        }}
+        onConfirmar={reprogramarCitaAdmin}
+        procesando={reprogramando}
+        errorModal={errorReprogramacion}
+      />
+
+    </div>
+  );
+}
+
+// Modal Integral de Observaciones de todos los roles y Satisfacción para el Administrador
+function ModalObservacionesAdmin({ cita, onCerrar, onGuardarAdminNotes }) {
+  if (!cita) return null;
+
+  const [adminNotes, setAdminNotes] = useState(cita.admin_notes || '');
+  const [guardando, setGuardando] = useState(false);
+  const [guardadoExito, setGuardadoExito] = useState(false);
+
+  const etiquetasSatisfaccion = {
+    1: 'Muy insatisfecho',
+    2: 'Insatisfecho',
+    3: 'Neutral / Regular',
+    4: 'Satisfecho',
+    5: 'Muy satisfecho / Excelente',
+  };
+
+  async function alGuardar() {
+    setGuardando(true);
+    setGuardadoExito(false);
+    const ok = await onGuardarAdminNotes(cita.id, adminNotes);
+    setGuardando(false);
+    if (ok) {
+      setGuardadoExito(true);
+      setTimeout(() => setGuardadoExito(false), 3000);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700">
+              Turno #{cita.id} • Control Integral de Observaciones
+            </span>
+            <h3 className="text-lg font-extrabold text-slate-900">
+              {cita.service_name} — {cita.client_name || 'Paciente'}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onCerrar}
+            className="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none p-1 cursor-pointer"
+          >
+            &times;
+          </button>
+        </div>
+
+        <div className="mt-5 space-y-4">
+          {/* 1. Lo que dijo el cliente */}
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/60 p-4">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-900 mb-1.5">
+              <svg className="w-4 h-4 text-sky-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+              </svg>
+              <span>1. Observaciones del Paciente (Cliente)</span>
+            </div>
+            <p className="text-xs text-slate-700 font-medium whitespace-pre-wrap">
+              {cita.client_notes ? (
+                `"${cita.client_notes}"`
+              ) : (
+                <span className="text-slate-400 italic">El paciente no registró observaciones al momento de agendar o en su portal.</span>
+              )}
+            </p>
+          </div>
+
+          {/* 2. Lo que dijo el doctor */}
+          <div className="rounded-2xl border border-teal-200 bg-teal-50/60 p-4">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-teal-900">
+                <svg className="w-4 h-4 text-teal-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <span>2. Observaciones Clínicas del Odontólogo</span>
+              </div>
+              {cita.dentist_name && (
+                <span className="text-[11px] font-semibold text-teal-800">
+                  {cita.dentist_name.startsWith('Dr') ? cita.dentist_name : `Dr. ${cita.dentist_name}`}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-700 font-medium whitespace-pre-wrap">
+              {cita.dentist_notes ? (
+                cita.dentist_notes
+              ) : (
+                <span className="text-slate-400 italic">El odontólogo tratante aún no ha registrado notas clínicas para este turno.</span>
+              )}
+            </p>
+          </div>
+
+          {/* 3. Lo que anota la administración */}
+          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-900">
+                <svg className="w-4 h-4 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                </svg>
+                <span>3. Observaciones Administrativas (Exclusivo Clínica)</span>
+              </div>
+              {guardadoExito && (
+                <span className="text-[11px] text-emerald-700 font-bold animate-in fade-in">✓ Guardado</span>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={adminNotes}
+              onChange={(e) => setAdminNotes(e.target.value)}
+              placeholder="Notas internas de administración (ej: Confirmó por llamada, requiere factura electrónica, etc.)..."
+              maxLength={600}
+              className="w-full text-xs p-2.5 rounded-xl border border-indigo-200 bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-300 resize-none shadow-2xs"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={alGuardar}
+                disabled={guardando}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {guardando ? 'Guardando...' : 'Guardar Notas Admin'}
+              </button>
+            </div>
+          </div>
+
+          {/* 4. Nivel de Satisfacción (Registrado por el cliente tras finalizar) */}
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-900">
+                <svg className="w-4 h-4 text-amber-500" fill="currentColor" viewBox="0 0 20 20">
+                  <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                </svg>
+                <span>4. Nivel de Satisfacción del Paciente</span>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Estado cita: <span className="capitalize font-bold text-slate-800">{cita.status}</span>
+              </span>
+            </div>
+
+            {cita.satisfaction_rating ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex text-amber-400">
+                    {[1, 2, 3, 4, 5].map((estrella) => (
+                      <svg
+                        key={estrella}
+                        className={`w-4 h-4 ${estrella <= cita.satisfaction_rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'}`}
+                        fill="currentColor"
+                        viewBox="0 0 20 20"
+                      >
+                        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                      </svg>
+                    ))}
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    {cita.satisfaction_rating} de 5 ({etiquetasSatisfaccion[cita.satisfaction_rating] || ''})
+                  </span>
+                </div>
+                {cita.satisfaction_comment && (
+                  <p className="text-xs text-slate-700 italic bg-white/80 p-2.5 rounded-lg border border-amber-200">
+                    "{cita.satisfaction_comment}"
+                  </p>
+                )}
+              </div>
+            ) : cita.status === 'completed' ? (
+              <p className="text-xs text-amber-800 italic">
+                La cita médica ya fue completada, pero el paciente aún no ha diligenciado su calificación en el portal.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-400 italic">
+                El módulo de satisfacción estará habilitado para el paciente una vez la cita sea marcada como completada.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-6 flex justify-end">
+          <button
+            type="button"
+            onClick={onCerrar}
+            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+          >
+            Cerrar
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

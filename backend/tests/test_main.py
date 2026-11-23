@@ -4,7 +4,12 @@ EVIDENCIA SENA: GA9-220501096-AA3-EV01
 """
 
 import pytest
-from datetime import date
+from datetime import date, timedelta
+
+# Fechas futuras dinámicas para pruebas continuas sin expiración por calendario
+FECHA_FUTURA_1 = (date.today() + timedelta(days=2)).isoformat()
+FECHA_FUTURA_2 = (date.today() + timedelta(days=3)).isoformat()
+FECHA_FUTURA_3 = (date.today() + timedelta(days=4)).isoformat()
 
 
 def test_01_health_and_services_catalog(client):
@@ -136,7 +141,7 @@ def test_07_authorized_appointment_creation_success(client):
     headers = {"Authorization": f"Bearer {token}"}
     appointment_payload = {
         "service_id": 1,
-        "date": "2026-11-20",
+        "date": FECHA_FUTURA_1,
         "time": "14:00:00"
     }
 
@@ -144,7 +149,7 @@ def test_07_authorized_appointment_creation_success(client):
     assert response.status_code == 200
     data = response.json()
     assert data["service_id"] == 1
-    assert data["date"] == "2026-11-20"
+    assert data["date"] == FECHA_FUTURA_1
     assert data["time"] == "14:00:00"
     assert data["status"] == "pending"
 
@@ -200,7 +205,7 @@ def test_09_get_patient_appointments_isolation(client):
     token_b = client.post("/api/login", data={"username": "paciente.b@dentalblanc.com", "password": "PasswordB123"}).json()["access_token"]
 
     # Paciente A crea cita
-    client.post("/api/appointments", json={"service_id": 1, "date": "2026-11-21", "time": "09:00:00"}, headers={"Authorization": f"Bearer {token_a}"})
+    client.post("/api/appointments", json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "09:00:00"}, headers={"Authorization": f"Bearer {token_a}"})
 
     # Paciente B consulta citas: no debe ver la cita de A
     res_b = client.get("/api/appointments", headers={"Authorization": f"Bearer {token_b}"})
@@ -294,7 +299,7 @@ def test_12_get_appointments_enriched_data(client):
     # Crear cita
     create_res = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-15", "time": "15:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_3, "time": "15:00:00"},
         headers=headers
     )
     assert create_res.status_code == 200
@@ -313,7 +318,7 @@ def test_12_get_appointments_enriched_data(client):
     assert cita["service_id"] == 1
     assert cita["service_name"] == "Limpieza Dental Profiláctica"
     assert cita["service_price"] == 120000.0
-    assert cita["date"] == "2026-11-15"
+    assert cita["date"] == FECHA_FUTURA_3
     assert cita["time"] == "15:00:00"
     assert cita["status"] == "pending"
     assert "created_at" in cita
@@ -456,7 +461,7 @@ def test_16_admin_update_appointment_status(client):
 
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-20", "time": "16:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "16:00:00"},
         headers={"Authorization": f"Bearer {patient_token}"}
     ).json()["id"]
 
@@ -1292,4 +1297,268 @@ def test_29_overbooking_prevented_when_all_dentists_occupied(client):
     )
     assert res_reintento.status_code == 200
     assert res_reintento.json()["dentist_name"] == "Dr. Primero"
+
+
+def test_forgot_and_reset_password_flow(client):
+    """CP-Recuperación: Flujo completo de recuperación y restablecimiento de contraseña."""
+    # 1. Registrar usuario para prueba
+    email = "recuperacion.test@dentalblanc.com"
+    old_password = "PasswordOriginal123!"
+    client.post(
+        "/api/register",
+        json={
+            "email": email,
+            "password": old_password,
+            "full_name": "Usuario Recuperación",
+            "cedula": "1098765499",
+            "fecha_nacimiento": "1994-04-14",
+        },
+    )
+
+    # 2. Solicitar recuperación con correo inexistente -> 404
+    res_not_found = client.post("/api/auth/forgot-password", json={"email": "noexiste@dentalblanc.com"})
+    assert res_not_found.status_code == 404
+
+    # 3. Solicitar recuperación con correo existente -> 200 con reset_token
+    res_forgot = client.post("/api/auth/forgot-password", json={"email": email})
+    assert res_forgot.status_code == 200
+    data_forgot = res_forgot.json()
+    assert "reset_token" in data_forgot
+    token = data_forgot["reset_token"]
+
+    # 4. Intentar resetear con contraseña demasiado corta (<6 caracteres) -> 400
+    res_short = client.post(
+        "/api/auth/reset-password",
+        json={"token": token, "new_password": "123"},
+    )
+    assert res_short.status_code == 400
+
+    # 5. Intentar resetear con token inválido -> 400
+    res_invalid = client.post(
+        "/api/auth/reset-password",
+        json={"token": "token_invalido_xyz", "new_password": "NuevaPassword123!"},
+    )
+    assert res_invalid.status_code == 400
+
+    # 6. Restablecer exitosamente la contraseña
+    new_password = "NuevaPasswordSegura2026!"
+    res_reset = client.post(
+        "/api/auth/reset-password",
+        json={"token": token, "new_password": new_password},
+    )
+    assert res_reset.status_code == 200
+
+    # 7. Verificar que el inicio de sesión con la contraseña antigua ahora es rechazado (401)
+    res_login_old = client.post(
+        "/api/login",
+        data={"username": email, "password": old_password},
+    )
+    assert res_login_old.status_code == 401
+
+    # 8. Verificar que el inicio de sesión con la nueva contraseña es exitoso (200)
+    res_login_new = client.post(
+        "/api/login",
+        data={"username": email, "password": new_password},
+    )
+    assert res_login_new.status_code == 200
+    assert "access_token" in res_login_new.json()
+
+
+def test_patient_status_autonomy_and_satisfaction(client):
+    """CP-Autonomía-Paciente: Paciente puede completar y cancelar su propia cita, pero no confirmarla."""
+    client.post(
+        "/api/register",
+        json={
+            "email": "paciente.autonomo@dentalblanc.com",
+            "password": "Password123!",
+            "full_name": "Paciente Autónomo",
+            "cedula": "1090112233",
+            "fecha_nacimiento": "1995-05-15",
+        },
+    )
+    token = client.post(
+        "/api/login",
+        data={"username": "paciente.autonomo@dentalblanc.com", "password": "Password123!"},
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    cita_res = client.post(
+        "/api/appointments",
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "10:00:00"},
+        headers=headers,
+    )
+    assert cita_res.status_code == 200
+    cita_id = cita_res.json()["id"]
+
+    # No puede confirmar su propia cita -> 403
+    res_conf = client.patch(
+        f"/api/appointments/{cita_id}/status",
+        json={"status": "confirmed"},
+        headers=headers,
+    )
+    assert res_conf.status_code == 403
+
+    # Sí puede marcarla como completada -> 200
+    res_comp = client.patch(
+        f"/api/appointments/{cita_id}/status",
+        json={"status": "completed"},
+        headers=headers,
+    )
+    assert res_comp.status_code == 200
+    assert res_comp.json()["status"] == "completed"
+
+    # Al quedar completada, puede calificar satisfacción de inmediato
+    res_sat = client.post(
+        f"/api/appointments/{cita_id}/satisfaction",
+        json={"rating": 5, "comment": "Excelente atención"},
+        headers=headers,
+    )
+    assert res_sat.status_code == 200
+    assert res_sat.json()["satisfaction_rating"] == 5
+
+    # Crear segunda cita para probar cancelación vía /status
+    cita_2 = client.post(
+        "/api/appointments",
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "11:00:00"},
+        headers=headers,
+    ).json()["id"]
+
+    res_canc = client.patch(
+        f"/api/appointments/{cita_2}/status",
+        json={"status": "cancelled"},
+        headers=headers,
+    )
+    assert res_canc.status_code == 200
+    assert res_canc.json()["status"] == "cancelled"
+
+
+def test_reschedule_and_staff_booking_flow(client):
+    """CP-Reprogramación-y-Agenda-Staff: Doctor y Admin agendan para pacientes y reprograman citas con validación de colisión."""
+    from conftest import TestingSessionLocal
+    import models
+    import auth
+
+    db = TestingSessionLocal()
+    doctor = models.User(
+        email="dr.agenda@dentalblanc.com",
+        full_name="Dr. Agenda Directa",
+        cedula="77001122",
+        fecha_nacimiento=date(1985, 3, 10),
+        hashed_password=auth.get_password_hash("DoctorPass123!"),
+        role="dentist",
+        is_active=True,
+    )
+    admin = models.User(
+        email="admin.agenda@dentalblanc.com",
+        full_name="Admin Agenda",
+        cedula="77001199",
+        fecha_nacimiento=date(1983, 6, 12),
+        hashed_password=auth.get_password_hash("AdminPass123!"),
+        role="admin",
+        is_active=True,
+    )
+    db.add(doctor)
+    db.add(admin)
+    db.commit()
+    db.refresh(doctor)
+    db.close()
+
+    doc_token = client.post(
+        "/api/login",
+        data={"username": "dr.agenda@dentalblanc.com", "password": "DoctorPass123!"},
+    ).json()["access_token"]
+    doc_headers = {"Authorization": f"Bearer {doc_token}"}
+
+    admin_token = client.post(
+        "/api/login",
+        data={"username": "admin.agenda@dentalblanc.com", "password": "AdminPass123!"},
+    ).json()["access_token"]
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # 1. Doctor agenda cita para un paciente nuevo (se crea el paciente y se auto-asigna al doctor)
+    res_doc_book = client.post(
+        "/api/appointments",
+        json={
+            "service_id": 1,
+            "date": FECHA_FUTURA_1,
+            "time": "09:00:00",
+            "patient_name": "Carlos Nuevo",
+            "patient_email": "carlos.nuevo@dentalblanc.com",
+            "patient_cedula": "1020304099",
+            "patient_phone": "3001112233",
+        },
+        headers=doc_headers,
+    )
+    assert res_doc_book.status_code == 200
+    cita_1 = res_doc_book.json()
+    assert cita_1["client_name"] == "Carlos Nuevo"
+    assert cita_1["client_email"] == "carlos.nuevo@dentalblanc.com"
+    assert cita_1["dentist_id"] == doctor.id
+    assert "access_token" not in cita_1 or cita_1["access_token"] is None
+
+    # 2. Admin agenda otra cita para el mismo paciente en fecha futura 2
+    res_adm_book = client.post(
+        "/api/appointments",
+        json={
+            "service_id": 1,
+            "date": FECHA_FUTURA_2,
+            "time": "14:00:00",
+            "patient_name": "Carlos Nuevo",
+            "patient_email": "carlos.nuevo@dentalblanc.com",
+            "patient_cedula": "1020304099",
+            "patient_phone": "3001112233",
+            "dentist_id": doctor.id,
+        },
+        headers=admin_headers,
+    )
+    assert res_adm_book.status_code == 200
+    cita_2 = res_adm_book.json()
+    assert cita_2["client_id"] == cita_1["client_id"]
+
+    # 3. El paciente NO puede reprogramar -> 403 Forbidden
+    pat_token = client.post(
+        "/api/login",
+        data={"username": "carlos.nuevo@dentalblanc.com", "password": "DentalBlanc2026!"},
+    ).json()["access_token"]
+    res_pat_resched = client.patch(
+        f"/api/appointments/{cita_1['id']}/reschedule",
+        json={"date": FECHA_FUTURA_1, "time": "15:00:00"},
+        headers={"Authorization": f"Bearer {pat_token}"},
+    )
+    assert res_pat_resched.status_code == 403
+    assert "no tienen permitido reprogramar" in res_pat_resched.json()["detail"]
+
+    # 4. Horario fuera de rango laboral -> 400
+    res_bad_hour = client.patch(
+        f"/api/appointments/{cita_1['id']}/reschedule",
+        json={"date": FECHA_FUTURA_1, "time": "21:00:00"},
+        headers=doc_headers,
+    )
+    assert res_bad_hour.status_code == 400
+
+    # 5. Colisión con otra cita del mismo doctor en FECHA_FUTURA_2 14:00 -> 409
+    res_conflict = client.patch(
+        f"/api/appointments/{cita_1['id']}/reschedule",
+        json={"date": FECHA_FUTURA_2, "time": "14:00:00"},
+        headers=doc_headers,
+    )
+    assert res_conflict.status_code == 409
+
+    # 6. Doctor reprograma cita_1 exitosamente a las 16:00
+    res_doc_resched = client.patch(
+        f"/api/appointments/{cita_1['id']}/reschedule",
+        json={"date": FECHA_FUTURA_1, "time": "16:00:00"},
+        headers=doc_headers,
+    )
+    assert res_doc_resched.status_code == 200
+    assert res_doc_resched.json()["time"] == "16:00:00"
+
+    # 7. Admin reprograma cita_2 exitosamente
+    res_adm_resched = client.patch(
+        f"/api/appointments/{cita_2['id']}/reschedule",
+        json={"date": FECHA_FUTURA_2, "time": "17:30:00"},
+        headers=admin_headers,
+    )
+    assert res_adm_resched.status_code == 200
+    assert res_adm_resched.json()["time"] == "17:30:00"
 

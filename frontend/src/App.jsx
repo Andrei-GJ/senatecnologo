@@ -56,12 +56,16 @@ function App() {
   const [mostrarModalAuth, setMostrarModalAuth] = useState(false);
   const [modoAuth, setModoAuth] = useState('login');
   const [errorAuth, setErrorAuth] = useState(null);
+  const [mensajeExitoAuth, setMensajeExitoAuth] = useState(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [nombre, setNombre] = useState('');
   const [cedula, setCedula] = useState('');
   const [fechaNacimiento, setFechaNacimiento] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [nuevaPassword, setNuevaPassword] = useState('');
+  const [confirmarPassword, setConfirmarPassword] = useState('');
 
   const [servicioElegido, setServicioElegido] = useState('');
   const [fechaCita, setFechaCita] = useState('');
@@ -71,6 +75,8 @@ function App() {
   const [nombrePacienteCita, setNombrePacienteCita] = useState('');
   const [emailPacienteCita, setEmailPacienteCita] = useState('');
   const [cedulaPacienteCita, setCedulaPacienteCita] = useState('');
+  const [telefonoPacienteCita, setTelefonoPacienteCita] = useState('');
+  const [observacionesPacienteCita, setObservacionesPacienteCita] = useState('');
   const [citaExitosa, setCitaExitosa] = useState(null);
   const [disponibilidadHoraria, setDisponibilidadHoraria] = useState(null);
 
@@ -86,7 +92,8 @@ function App() {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const emailQuery = (!token && emailPacienteCita && emailPacienteCita.includes('@'))
+    const esStaffClinico = usuario && (usuario.role === 'dentist' || usuario.role === 'admin');
+    const emailQuery = ((!token || esStaffClinico) && emailPacienteCita && emailPacienteCita.includes('@'))
       ? `&email=${encodeURIComponent(emailPacienteCita.trim().toLowerCase())}`
       : '';
 
@@ -103,7 +110,7 @@ function App() {
         }
       })
       .catch(() => setDisponibilidadHoraria(null));
-  }, [fechaCita, emailPacienteCita, citaExitosa, token]);
+  }, [fechaCita, emailPacienteCita, citaExitosa, token, usuario]);
 
   // Cargar catálogo de servicios disponibles
   useEffect(() => {
@@ -146,13 +153,22 @@ function App() {
   // Sincronizar automáticamente el formulario con los datos del usuario activo y evitar mezcla de sesiones
   useEffect(() => {
     if (usuario) {
-      setNombrePacienteCita(usuario.full_name || '');
-      setEmailPacienteCita(usuario.email || '');
-      setCedulaPacienteCita(usuario.cedula || '');
+      if (usuario.role === 'dentist' || usuario.role === 'admin') {
+        setNombrePacienteCita('');
+        setEmailPacienteCita('');
+        setCedulaPacienteCita('');
+        setTelefonoPacienteCita('');
+      } else {
+        setNombrePacienteCita(usuario.full_name || '');
+        setEmailPacienteCita(usuario.email || '');
+        setCedulaPacienteCita(usuario.cedula || '');
+        setTelefonoPacienteCita('');
+      }
     } else {
       setNombrePacienteCita('');
       setEmailPacienteCita('');
       setCedulaPacienteCita('');
+      setTelefonoPacienteCita('');
       setEstadoCita(null);
       setMensajeErrorCita(null);
       setCitaExitosa(null);
@@ -211,9 +227,17 @@ function App() {
     if (datos.user) {
       setUsuario(datos.user);
       localStorage.setItem('usuario', JSON.stringify(datos.user));
-      setNombrePacienteCita(datos.user.full_name || '');
-      setEmailPacienteCita(datos.user.email || '');
-      setCedulaPacienteCita(datos.user.cedula || '');
+      if (datos.user.role === 'dentist' || datos.user.role === 'admin') {
+        setNombrePacienteCita('');
+        setEmailPacienteCita('');
+        setCedulaPacienteCita('');
+        setTelefonoPacienteCita('');
+      } else {
+        setNombrePacienteCita(datos.user.full_name || '');
+        setEmailPacienteCita(datos.user.email || '');
+        setCedulaPacienteCita(datos.user.cedula || '');
+        setTelefonoPacienteCita('');
+      }
 
       // Redireccionar inmediatamente a la vista de su rol
       if (datos.user.role === 'admin') {
@@ -238,11 +262,78 @@ function App() {
     }
   }
 
+  async function solicitarRecuperacion() {
+    const emailLimpio = (email || '').trim().toLowerCase();
+    if (!emailLimpio) {
+      throw new Error('Por favor ingresa tu correo electrónico registrado.');
+    }
+    const res = await fetch(API + '/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: emailLimpio }),
+    });
+    const datos = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = normalizarMensajeError(datos.detail || 'Error al procesar la solicitud de recuperación');
+      throw new Error(msg);
+    }
+    if (datos.reset_token) {
+      setResetToken(datos.reset_token);
+    }
+    setMensajeExitoAuth(datos.message || 'Token de recuperación generado exitosamente.');
+    setModoAuth('reset');
+  }
+
+  async function restablecerContrasena() {
+    const tokenLimpio = (resetToken || '').trim();
+    if (!tokenLimpio) {
+      throw new Error('El token de recuperación es obligatorio.');
+    }
+    const nuevaClave = (nuevaPassword || '').trim();
+    if (nuevaClave.length < 6) {
+      throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+    if (nuevaClave !== (confirmarPassword || '').trim()) {
+      throw new Error('Las contraseñas no coinciden. Por favor verifica ambos campos.');
+    }
+
+    const res = await fetch(API + '/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: tokenLimpio, new_password: nuevaClave }),
+    });
+    const datos = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = normalizarMensajeError(datos.detail || 'Error al restablecer la contraseña');
+      throw new Error(msg);
+    }
+
+    setMensajeExitoAuth(datos.message || 'Contraseña actualizada exitosamente. Ya puedes iniciar sesión con tu nueva contraseña.');
+    setPassword('');
+    setNuevaPassword('');
+    setConfirmarPassword('');
+    setResetToken('');
+    setModoAuth('login');
+  }
+
+  function cambiarModoAuth(nuevoModo) {
+    setErrorAuth(null);
+    setMensajeExitoAuth(null);
+    if (typeof nuevoModo === 'string') {
+      setModoAuth(nuevoModo);
+    } else {
+      setModoAuth(modoAuth === 'login' ? 'register' : 'login');
+    }
+  }
+
   async function alEnviarAuth(e) {
     e.preventDefault();
     setErrorAuth(null);
+    setMensajeExitoAuth(null);
     try {
       if (modoAuth === 'register') await registrarPaciente();
+      else if (modoAuth === 'forgot') await solicitarRecuperacion();
+      else if (modoAuth === 'reset') await restablecerContrasena();
       else await iniciarSesion();
     } catch (err) {
       setErrorAuth(err.message);
@@ -257,6 +348,7 @@ function App() {
     setNombrePacienteCita('');
     setEmailPacienteCita('');
     setCedulaPacienteCita('');
+    setTelefonoPacienteCita('');
     setFechaCita('');
     setHoraCita('');
     setEstadoCita(null);
@@ -311,42 +403,59 @@ function App() {
     const idServicio = Number(servicioElegido || (servicios[0] ? servicios[0].id : 1));
     const horaFormateada = horaCita.length === 5 ? `${horaCita}:00` : horaCita;
 
+    const esStaffClinico = Boolean(token && usuario && (usuario.role === 'dentist' || usuario.role === 'admin'));
+
     const payload = {
       service_id: idServicio,
       date: fechaCita,
       time: horaFormateada,
-      auto_assign: true,
+      auto_assign: usuario?.role !== 'dentist',
+      dentist_id: usuario?.role === 'dentist' ? usuario.id : undefined,
+      client_notes: observacionesPacienteCita.trim() || undefined,
     };
 
-    // 3. Validación de datos de contacto para paciente sin inicio de sesión (guest)
-    if (!token) {
+    // 3. Validación de datos del paciente (para guest sin sesión o cuando agenda Doctor/Admin)
+    if (!token || esStaffClinico) {
       const nombreLimpio = (nombrePacienteCita || '').trim().replace(/\s+/g, ' ');
       const emailLimpio = (emailPacienteCita || '').trim().toLowerCase();
       const cedulaLimpia = (cedulaPacienteCita || '').replace(/\D/g, '');
+      const telefonoLimpio = (telefonoPacienteCita || '').replace(/\D/g, '');
 
       const nombreRegex = /^[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s'-]{3,70}$/;
       if (!nombreRegex.test(nombreLimpio)) {
-        setMensajeErrorCita('El nombre completo debe contener únicamente letras y espacios (mínimo 3 caracteres, sin números ni símbolos).');
+        setMensajeErrorCita('El nombre completo del paciente debe contener únicamente letras y espacios (mínimo 3 caracteres, sin números ni símbolos).');
+        setEstadoCita('error');
+        return;
+      }
+
+      if (cedulaLimpia.length < 6 || cedulaLimpia.length > 15) {
+        setMensajeErrorCita('El número de documento / cédula del paciente debe contener entre 6 y 15 dígitos numéricos sin letras.');
         setEstadoCita('error');
         return;
       }
 
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailLimpio || !emailRegex.test(emailLimpio)) {
-        setMensajeErrorCita('Por favor ingresa un correo electrónico válido (ej: paciente@correo.com).');
+        setMensajeErrorCita('Por favor ingresa un correo electrónico válido para el paciente (ej: paciente@correo.com).');
         setEstadoCita('error');
         return;
       }
 
-      if (cedulaLimpia.length < 6 || cedulaLimpia.length > 15) {
-        setMensajeErrorCita('El número de documento o teléfono debe contener entre 6 y 15 dígitos numéricos sin letras.');
-        setEstadoCita('error');
-        return;
+      if (esStaffClinico) {
+        if (telefonoLimpio.length < 6 || telefonoLimpio.length > 15) {
+          setMensajeErrorCita('El teléfono del paciente debe contener entre 6 y 15 dígitos numéricos.');
+          setEstadoCita('error');
+          return;
+        }
+        payload.patient_name = nombreLimpio;
+        payload.patient_cedula = cedulaLimpia;
+        payload.patient_email = emailLimpio;
+        payload.patient_phone = telefonoLimpio;
+      } else {
+        payload.email = emailLimpio;
+        payload.full_name = nombreLimpio;
+        payload.cedula = cedulaLimpia;
       }
-
-      payload.email = emailLimpio;
-      payload.full_name = nombreLimpio;
-      payload.cedula = cedulaLimpia;
     }
 
     try {
@@ -366,6 +475,14 @@ function App() {
         setEstadoCita('success');
         setCitaExitosa(datosCita);
         setHoraCita('');
+        setObservacionesPacienteCita('');
+
+        if (esStaffClinico) {
+          setNombrePacienteCita('');
+          setEmailPacienteCita('');
+          setCedulaPacienteCita('');
+          setTelefonoPacienteCita('');
+        }
 
         // Si se generó credencial para paciente guest, autenticarlo automáticamente
         if (datosCita.access_token && datosCita.user) {
@@ -551,19 +668,27 @@ function App() {
                   nombrePaciente={nombrePacienteCita}
                   emailPaciente={emailPacienteCita}
                   cedulaPaciente={cedulaPacienteCita}
+                  telefonoPaciente={telefonoPacienteCita}
+                  observacionesPaciente={observacionesPacienteCita}
                   estado={estadoCita}
                   mensajeError={mensajeErrorCita}
                   citaExitosa={citaExitosa}
                   sesionActiva={token !== null}
                   usuario={usuario}
                   disponibilidadHoraria={disponibilidadHoraria}
-                  onVerMisCitas={() => setVistaActual('mis-citas')}
+                  onVerMisCitas={() => {
+                    if (usuario?.role === 'admin') setVistaActual('admin');
+                    else if (usuario?.role === 'dentist') setVistaActual('agenda');
+                    else setVistaActual('mis-citas');
+                  }}
                   alCambiarServicio={e => setServicioElegido(e.target.value)}
                   alCambiarFecha={e => setFechaCita(e.target.value)}
                   alCambiarHora={e => setHoraCita(e.target.value)}
                   alCambiarNombre={e => setNombrePacienteCita(e.target.value.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s'-]/g, ''))}
                   alCambiarEmail={e => setEmailPacienteCita(e.target.value)}
                   alCambiarCedula={e => setCedulaPacienteCita(e.target.value.replace(/\D/g, ''))}
+                  alCambiarTelefono={e => setTelefonoPacienteCita(e.target.value.replace(/\D/g, ''))}
+                  alCambiarObservaciones={e => setObservacionesPacienteCita(e.target.value)}
                   alEnviar={alEnviarCita}
                 />
               </div>
@@ -642,21 +767,26 @@ function App() {
           nombre={nombre}
           cedula={cedula}
           fechaNacimiento={fechaNacimiento}
+          resetToken={resetToken}
+          nuevaPassword={nuevaPassword}
+          confirmarPassword={confirmarPassword}
           error={errorAuth}
+          mensajeExito={mensajeExitoAuth}
           alCambiarEmail={e => setEmail(e.target.value)}
           alCambiarPassword={e => setPassword(e.target.value)}
           alCambiarNombre={e => setNombre(e.target.value)}
           alCambiarCedula={e => setCedula(e.target.value)}
           alCambiarFechaNacimiento={e => setFechaNacimiento(e.target.value)}
+          alCambiarResetToken={e => setResetToken(e.target.value)}
+          alCambiarNuevaPassword={e => setNuevaPassword(e.target.value)}
+          alCambiarConfirmarPassword={e => setConfirmarPassword(e.target.value)}
           alEnviar={alEnviarAuth}
           alCerrar={() => {
             setMostrarModalAuth(false);
             setErrorAuth(null);
+            setMensajeExitoAuth(null);
           }}
-          alCambiarModo={() => {
-            setModoAuth(modoAuth === 'login' ? 'register' : 'login');
-            setErrorAuth(null);
-          }}
+          alCambiarModo={cambiarModoAuth}
         />
       )}
     </div>
