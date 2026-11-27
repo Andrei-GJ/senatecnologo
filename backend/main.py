@@ -6,13 +6,15 @@
 # y conectar la lógica de la base de datos (SQLAlchemy) con la seguridad
 # de autenticación de usuarios (JWT).
 
-from fastapi import FastAPI, Depends, HTTPException, status, Response
+from fastapi import FastAPI, Depends, HTTPException, status, Response, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session, joinedload
 from typing import List, Optional
-from datetime import datetime, timedelta, timezone, time
+from datetime import datetime, timedelta, timezone, time, date
 from zoneinfo import ZoneInfo
+import csv
+from io import StringIO
 import jose
 
 BOGOTA_TZ = ZoneInfo("America/Bogota")
@@ -22,7 +24,11 @@ import models # "Definición de las tablas SQL"
 import schemas # "Reglas de validación de los datos JSON"
 import auth # "Funciones de hashing y JWT"
 from database import engine, get_db
-from pdf_service import generate_appointment_pdf
+from pdf_service import (
+    generate_appointment_pdf,
+    generate_appointments_summary_report_pdf,
+    REPORT_STATUS_LABELS,
+)
 
 # 2. Instrucción a SQLAlchemy para que genere o detecte las tablas 
 # de la Base de Datos automáticamente.
@@ -522,6 +528,14 @@ def get_available_slots(
     db: Session = Depends(get_db),
     current_user: Optional[models.User] = Depends(get_current_user_optional)
 ):
+    try:
+        parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Formato de fecha inválido. Use YYYY-MM-DD.",
+        )
+
     active_dentists_count = (
         db.query(models.User)
         .filter(models.User.role == "dentist", models.User.is_active == True)
@@ -531,7 +545,7 @@ def get_available_slots(
     active_orders = (
         db.query(models.Order)
         .filter(
-            models.Order.date == date,
+            models.Order.date == parsed_date,
             models.Order.dentist_id.isnot(None),
             models.Order.status != "cancelled",
         )
@@ -556,7 +570,7 @@ def get_available_slots(
             .options(joinedload(models.Order.dentist))
             .filter(
                 models.Order.client_id == patient_user.id,
-                models.Order.date == date,
+                models.Order.date == parsed_date,
                 models.Order.status != "cancelled",
             )
             .first()
@@ -1260,13 +1274,15 @@ def update_appointment_notes(
             order.dentist_notes = payload.dentist_notes.strip() if payload.dentist_notes.strip() else None
 
     elif current_user.role == "admin":
-        # Administrador puede registrar o ajustar notas de cualquier canal
+        # Administrador únicamente registra o gestiona notas administrativas (admin_notes).
+        # Las notas clínicas y del paciente son de solo lectura para auditoría.
+        if payload.dentist_notes is not None or payload.client_notes is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El administrador solo tiene permisos de lectura sobre las notas del paciente y del odontólogo.",
+            )
         if payload.admin_notes is not None:
             order.admin_notes = payload.admin_notes.strip() if payload.admin_notes.strip() else None
-        if payload.dentist_notes is not None:
-            order.dentist_notes = payload.dentist_notes.strip() if payload.dentist_notes.strip() else None
-        if payload.client_notes is not None:
-            order.client_notes = payload.client_notes.strip() if payload.client_notes.strip() else None
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Rol sin autorización para observaciones.")
 
@@ -1362,6 +1378,247 @@ def download_appointment_pdf(
         media_type="application/pdf",
         headers={
             "Content-Disposition": f"attachment; filename=comprobante_cita_{appointment_id}.pdf"
+        },
+    )
+
+
+def _get_filtered_appointments_for_report(
+    db: Session,
+    start_date: Optional[date],
+    end_date: Optional[date],
+    status_filter: Optional[str],
+) -> tuple[list[models.Order], Optional[str]]:
+    """Valida filtros y consulta citas médicas con relaciones cargadas para reportes administrativos."""
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La fecha inicial no puede ser posterior a la fecha final.",
+        )
+
+    status_clean = status_filter.strip().lower() if status_filter else None
+    if status_clean in ("", "todas", "all"):
+        status_clean = None
+
+    if status_clean is not None and status_clean not in VALID_APPOINTMENT_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Estado inválido. Debe ser uno de: {sorted(list(VALID_APPOINTMENT_STATUSES))}",
+        )
+
+    query = db.query(models.Order).options(
+        joinedload(models.Order.client),
+        joinedload(models.Order.service),
+        joinedload(models.Order.dentist),
+    )
+
+    if start_date:
+        query = query.filter(models.Order.date >= start_date)
+    if end_date:
+        query = query.filter(models.Order.date <= end_date)
+    if status_clean:
+        query = query.filter(models.Order.status == status_clean)
+
+    orders = query.order_by(
+        models.Order.date.desc(),
+        models.Order.time.desc(),
+        models.Order.id.desc(),
+    ).all()
+    return orders, status_clean
+
+
+def _build_appointments_report_payload(
+    orders: list[models.Order],
+    status_filter: Optional[str] = None,
+) -> tuple[list[dict], dict]:
+    """Construye la lista normalizada de citas y las estadísticas ejecutivas para el informe."""
+    appointments_data = []
+    status_counts = {
+        "pending": 0,
+        "confirmed": 0,
+        "completed": 0,
+        "cancelled": 0,
+    }
+    service_counts: dict[str, int] = {}
+    ratings: list[int] = []
+
+    for order in orders:
+        row_status = order.status or "pending"
+        if row_status in status_counts:
+            status_counts[row_status] += 1
+
+        service_name = order.service.name if order.service else "Consulta General"
+        service_counts[service_name] = service_counts.get(service_name, 0) + 1
+
+        if order.satisfaction_rating is not None:
+            ratings.append(int(order.satisfaction_rating))
+
+        appointments_data.append(
+            {
+                "id": order.id,
+                "date": order.date,
+                "time": order.time,
+                "client_name": order.client.full_name if order.client else "No registrado",
+                "client_email": order.client.email if order.client else "",
+                "client_cedula": (
+                    order.client.cedula
+                    if (order.client and order.client.cedula)
+                    else "No registrada"
+                ),
+                "dentist_name": order.dentist.full_name if order.dentist else "Por asignar",
+                "service_name": service_name,
+                "service_price": (
+                    float(order.service.price)
+                    if (order.service and order.service.price is not None)
+                    else 0.0
+                ),
+                "status": row_status,
+                "satisfaction_rating": order.satisfaction_rating,
+                "satisfaction_comment": order.satisfaction_comment or "",
+            }
+        )
+
+    total = len(orders)
+    services_breakdown = [
+        {
+            "service_name": name,
+            "count": cnt,
+            "percentage": round((cnt / total) * 100, 1) if total > 0 else 0.0,
+        }
+        for name, cnt in service_counts.items()
+    ]
+    services_breakdown.sort(key=lambda item: (-item["count"], item["service_name"]))
+
+    stats_data = {
+        "total": total,
+        "pending": status_counts["pending"],
+        "confirmed": status_counts["confirmed"],
+        "completed": status_counts["completed"],
+        "cancelled": status_counts["cancelled"],
+        "rated_count": len(ratings),
+        "average_satisfaction": round(sum(ratings) / len(ratings), 2) if ratings else None,
+        "status_filter": status_filter,
+        "services_breakdown": services_breakdown,
+    }
+    return appointments_data, stats_data
+
+
+def _sanitize_csv_cell(value) -> str:
+    """Neutraliza inyección de fórmulas en celdas CSV para apertura segura en Excel."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+# @app.get("/api/admin/reports/appointments/pdf"): Informe consolidado de citas agendadas (solo admin)
+@app.get("/api/admin/reports/appointments/pdf")
+def download_admin_appointments_report_pdf(
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_admin),
+):
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Operación restringida para administradores.",
+        )
+
+    orders, status_clean = _get_filtered_appointments_for_report(
+        db=db,
+        start_date=start_date,
+        end_date=end_date,
+        status_filter=status_filter,
+    )
+    appointments_data, stats_data = _build_appointments_report_payload(orders, status_clean)
+
+    pdf_bytes = generate_appointments_summary_report_pdf(
+        appointments_data=appointments_data,
+        stats_data=stats_data,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=informe_general_citas.pdf"
+        },
+    )
+
+
+# @app.get("/api/admin/reports/appointments/csv"): Exportación consolidada de citas en CSV UTF-8 con BOM (solo admin)
+@app.get("/api/admin/reports/appointments/csv")
+def download_admin_appointments_report_csv(
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_admin),
+):
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Operación restringida para administradores.",
+        )
+
+    orders, status_clean = _get_filtered_appointments_for_report(
+        db=db,
+        start_date=start_date,
+        end_date=end_date,
+        status_filter=status_filter,
+    )
+    appointments_data, _ = _build_appointments_report_payload(orders, status_clean)
+
+    output = StringIO()
+    writer = csv.writer(output, delimiter=",", quoting=csv.QUOTE_MINIMAL)
+    writer.writerow(
+        [
+            "ID",
+            "Fecha",
+            "Hora",
+            "Paciente",
+            "Correo",
+            "Cédula",
+            "Odontólogo",
+            "Servicio",
+            "Tarifa (COP)",
+            "Estado",
+            "Satisfacción (1-5)",
+            "Comentario Satisfacción",
+        ]
+    )
+
+    for row in appointments_data:
+        fecha_str = row["date"].isoformat() if row["date"] else "Por definir"
+        hora_str = row["time"].strftime("%H:%M") if row["time"] else "Por definir"
+        estado_label = REPORT_STATUS_LABELS.get(row["status"], row["status"])
+        sat_str = str(row["satisfaction_rating"]) if row["satisfaction_rating"] is not None else "N/A"
+        writer.writerow(
+            [
+                row["id"],
+                _sanitize_csv_cell(fecha_str),
+                _sanitize_csv_cell(hora_str),
+                _sanitize_csv_cell(row["client_name"]),
+                _sanitize_csv_cell(row["client_email"]),
+                _sanitize_csv_cell(row["client_cedula"]),
+                _sanitize_csv_cell(row["dentist_name"]),
+                _sanitize_csv_cell(row["service_name"]),
+                f"{row['service_price']:.0f}",
+                _sanitize_csv_cell(estado_label),
+                _sanitize_csv_cell(sat_str),
+                _sanitize_csv_cell(row["satisfaction_comment"]),
+            ]
+        )
+
+    csv_bytes = output.getvalue().encode("utf-8-sig")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": "attachment; filename=informe_general_citas.csv"
         },
     )
 

@@ -104,6 +104,10 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
   const [idEnProceso, setIdEnProceso] = useState(null);
   const [asignandoId, setAsignandoId] = useState(null);
   const [descargandoPdfId, setDescargandoPdfId] = useState(null);
+  const [exportandoInforme, setExportandoInforme] = useState(null); // null | 'pdf' | 'csv'
+  const [reporteFechaInicio, setReporteFechaInicio] = useState('');
+  const [reporteFechaFin, setReporteFechaFin] = useState('');
+  const [reporteEstado, setReporteEstado] = useState('todas');
   const [citaObservaciones, setCitaObservaciones] = useState(null);
   const [citaAReprogramar, setCitaAReprogramar] = useState(null);
   const [reprogramando, setReprogramando] = useState(false);
@@ -389,6 +393,65 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
       setError(err.message || 'No fue posible generar el comprobante PDF.');
     } finally {
       setDescargandoPdfId(null);
+    }
+  }
+
+  // Exportar informe consolidado de citas agendadas (PDF o CSV)
+  async function exportarInformeCitas(formato) {
+    if (reporteFechaInicio && reporteFechaFin && reporteFechaInicio > reporteFechaFin) {
+      setError('La fecha inicial del informe no puede ser posterior a la fecha final.');
+      return;
+    }
+
+    setExportandoInforme(formato);
+    setError(null);
+    setMensajeExito(null);
+
+    try {
+      const params = new URLSearchParams();
+      if (reporteFechaInicio) params.append('start_date', reporteFechaInicio);
+      if (reporteFechaFin) params.append('end_date', reporteFechaFin);
+      if (reporteEstado && reporteEstado !== 'todas') params.append('status', reporteEstado);
+
+      const queryStr = params.toString();
+      const endpoint = `${apiBaseUrl}/admin/reports/appointments/${formato}${queryStr ? `?${queryStr}` : ''}`;
+
+      const res = await fetch(endpoint, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (!res.ok) {
+        let detalle = `Error al generar el informe en formato ${formato.toUpperCase()}.`;
+        try {
+          const errData = await res.json();
+          if (errData.detail) detalle = errData.detail;
+        } catch {
+          // Mantener mensaje por defecto
+        }
+        throw new Error(detalle);
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const enlace = document.createElement('a');
+      enlace.href = url;
+      enlace.download = `informe_general_citas.${formato}`;
+      document.body.appendChild(enlace);
+      enlace.click();
+      enlace.remove();
+      window.URL.revokeObjectURL(url);
+
+      setMensajeExito(
+        formato === 'pdf'
+          ? 'Informe consolidado de citas exportado correctamente en formato PDF.'
+          : 'Base de datos de citas exportada correctamente en formato CSV.'
+      );
+    } catch (err) {
+      setError(err.message || `No fue posible exportar el informe ${formato.toUpperCase()}.`);
+    } finally {
+      setExportandoInforme(null);
     }
   }
 
@@ -858,6 +921,137 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
          ========================================================================= */}
       {tabActiva === 'citas' && (
         <div>
+          {/* Bloque Ejecutivo de Generación de Informes */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm shadow-slate-200/50 p-5 mb-6">
+            <div className="flex flex-col xl:flex-row xl:items-end xl:justify-between gap-5">
+              <div className="space-y-1">
+                <span className="inline-flex items-center text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-full">
+                  Reportes Ejecutivos
+                </span>
+                <h3 className="text-base font-extrabold text-slate-900 tracking-tight">
+                  Generar Informe de Citas
+                </h3>
+                <p className="text-xs text-slate-500 max-w-xl">
+                  Exporta el consolidado general de citas agendadas con indicadores clave, desglose por especialidad y detalle clínico del periodo.
+                </p>
+              </div>
+
+              <div className="flex flex-col lg:flex-row lg:items-end gap-3">
+                {/* Filtros rápidos opcionales para el informe */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="reporte-fecha-inicio"
+                      className="block text-[11px] font-bold text-slate-600 mb-1"
+                    >
+                      Fecha desde
+                    </label>
+                    <input
+                      id="reporte-fecha-inicio"
+                      type="date"
+                      value={reporteFechaInicio}
+                      onChange={e => setReporteFechaInicio(e.target.value)}
+                      disabled={exportandoInforme !== null}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 bg-slate-50 text-slate-800 focus:bg-white focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="reporte-fecha-fin"
+                      className="block text-[11px] font-bold text-slate-600 mb-1"
+                    >
+                      Fecha hasta
+                    </label>
+                    <input
+                      id="reporte-fecha-fin"
+                      type="date"
+                      value={reporteFechaFin}
+                      onChange={e => setReporteFechaFin(e.target.value)}
+                      disabled={exportandoInforme !== null}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 bg-slate-50 text-slate-800 focus:bg-white focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="reporte-estado"
+                      className="block text-[11px] font-bold text-slate-600 mb-1"
+                    >
+                      Estado
+                    </label>
+                    <select
+                      id="reporte-estado"
+                      value={reporteEstado}
+                      onChange={e => setReporteEstado(e.target.value)}
+                      disabled={exportandoInforme !== null}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 bg-slate-50 text-slate-800 focus:bg-white focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-60"
+                    >
+                      <option value="todas">Todos los estados</option>
+                      <option value="pending">Pendientes</option>
+                      <option value="confirmed">Confirmadas</option>
+                      <option value="completed">Completadas</option>
+                      <option value="cancelled">Canceladas</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(reporteFechaInicio || reporteFechaFin || reporteEstado !== 'todas') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReporteFechaInicio('');
+                      setReporteFechaFin('');
+                      setReporteEstado('todas');
+                    }}
+                    disabled={exportandoInforme !== null}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Limpiar
+                  </button>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => exportarInformeCitas('pdf')}
+                    disabled={exportandoInforme !== null}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    {exportandoInforme === 'pdf' ? (
+                      <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+                      </svg>
+                    ) : (
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      </svg>
+                    )}
+                    {exportandoInforme === 'pdf' ? 'Generando informe...' : 'Exportar Informe PDF'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => exportarInformeCitas('csv')}
+                    disabled={exportandoInforme !== null}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-sky-500 hover:text-sky-700 text-slate-700 text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    {exportandoInforme === 'csv' ? (
+                      <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+                      </svg>
+                    ) : (
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                      </svg>
+                    )}
+                    {exportandoInforme === 'csv' ? 'Generando CSV...' : 'Exportar CSV'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Fila de Tarjetas KPI */}
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
             <TarjetaKpi

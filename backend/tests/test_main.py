@@ -4,7 +4,7 @@ EVIDENCIA SENA: GA9-220501096-AA3-EV01
 """
 
 import pytest
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 # Fechas futuras dinámicas para pruebas continuas sin expiración por calendario
 FECHA_FUTURA_1 = (date.today() + timedelta(days=2)).isoformat()
@@ -1561,4 +1561,155 @@ def test_reschedule_and_staff_booking_flow(client):
     )
     assert res_adm_resched.status_code == 200
     assert res_adm_resched.json()["time"] == "17:30:00"
+
+
+def test_admin_appointments_summary_reports_pdf_and_csv(client):
+    """CP-Reportes: Generación de informes PDF y CSV de citas exclusivas para Administrador con filtros y control RBAC."""
+    from conftest import TestingSessionLocal
+    from pdf_service import generate_appointments_summary_report_pdf
+    import models
+    import auth
+
+    admin_token, pat_token = _get_admin_and_patient_tokens(client)
+
+    # Crear un odontólogo para validar denegación 403 y asignación en el informe
+    db = TestingSessionLocal()
+    doctor = models.User(
+        email="dr.reportes@dentalblanc.com",
+        full_name="Dra. Camila Reportes",
+        cedula="77889900",
+        fecha_nacimiento=date(1986, 4, 15),
+        hashed_password=auth.get_password_hash("DocRep123!"),
+        role="dentist",
+        is_active=True,
+    )
+    db.add(doctor)
+    db.commit()
+    db.refresh(doctor)
+    db.close()
+
+    doc_token = client.post(
+        "/api/login",
+        data={"username": "dr.reportes@dentalblanc.com", "password": "DocRep123!"},
+    ).json()["access_token"]
+
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    pat_headers = {"Authorization": f"Bearer {pat_token}"}
+    doc_headers = {"Authorization": f"Bearer {doc_token}"}
+
+    # Crear dos citas en fechas distintas
+    res_c1 = client.post(
+        "/api/appointments",
+        json={"service_id": 1, "date": "2026-12-10", "time": "09:00:00", "dentist_id": doctor.id},
+        headers=pat_headers,
+    )
+    assert res_c1.status_code == 200
+    cita_1_id = res_c1.json()["id"]
+
+    res_c2 = client.post(
+        "/api/appointments",
+        json={"service_id": 1, "date": "2026-12-15", "time": "11:00:00", "dentist_id": doctor.id},
+        headers=pat_headers,
+    )
+    assert res_c2.status_code == 200
+    cita_2_id = res_c2.json()["id"]
+
+    # Completar cita 1 y registrar satisfacción
+    assert client.patch(
+        f"/api/appointments/{cita_1_id}/status",
+        json={"status": "completed"},
+        headers=admin_headers,
+    ).status_code == 200
+    assert client.post(
+        f"/api/appointments/{cita_1_id}/satisfaction",
+        json={"rating": 5, "comment": "Atención muy puntual"},
+        headers=pat_headers,
+    ).status_code == 200
+
+    # 1. Seguridad RBAC: Paciente y Odontólogo reciben 403 Forbidden
+    assert client.get("/api/admin/reports/appointments/pdf").status_code == 401
+    assert client.get("/api/admin/reports/appointments/pdf", headers=pat_headers).status_code == 403
+    assert client.get("/api/admin/reports/appointments/pdf", headers=doc_headers).status_code == 403
+    assert client.get("/api/admin/reports/appointments/csv", headers=pat_headers).status_code == 403
+    assert client.get("/api/admin/reports/appointments/csv", headers=doc_headers).status_code == 403
+
+    # 2. Validación de parámetros inválidos -> 400
+    res_bad_dates = client.get(
+        "/api/admin/reports/appointments/pdf?start_date=2026-12-20&end_date=2026-12-01",
+        headers=admin_headers,
+    )
+    assert res_bad_dates.status_code == 400
+
+    res_bad_status = client.get(
+        "/api/admin/reports/appointments/pdf?status=inexistente",
+        headers=admin_headers,
+    )
+    assert res_bad_status.status_code == 400
+
+    # 3. Descarga PDF consolidado completo por Admin
+    res_pdf_all = client.get("/api/admin/reports/appointments/pdf", headers=admin_headers)
+    assert res_pdf_all.status_code == 200
+    assert "application/pdf" in res_pdf_all.headers.get("content-type", "")
+    assert "informe_general_citas.pdf" in res_pdf_all.headers.get("content-disposition", "")
+    assert res_pdf_all.content[:4] == b"%PDF"
+    assert len(res_pdf_all.content) > 1500
+
+    # 4. Descarga PDF con filtros de fecha y estado (incluyendo caso sin resultados)
+    res_pdf_filtered = client.get(
+        "/api/admin/reports/appointments/pdf?start_date=2026-12-01&end_date=2026-12-12&status=completed",
+        headers=admin_headers,
+    )
+    assert res_pdf_filtered.status_code == 200
+    assert res_pdf_filtered.content[:4] == b"%PDF"
+
+    res_pdf_empty = client.get(
+        "/api/admin/reports/appointments/pdf?start_date=2030-01-01&end_date=2030-01-31",
+        headers=admin_headers,
+    )
+    assert res_pdf_empty.status_code == 200
+    assert res_pdf_empty.content[:4] == b"%PDF"
+
+    # 5. Descarga CSV consolidado y filtrado por Admin (UTF-8 BOM)
+    res_csv_all = client.get("/api/admin/reports/appointments/csv", headers=admin_headers)
+    assert res_csv_all.status_code == 200
+    assert "text/csv" in res_csv_all.headers.get("content-type", "")
+    assert "informe_general_citas.csv" in res_csv_all.headers.get("content-disposition", "")
+    assert res_csv_all.content.startswith(b"\xef\xbb\xbf")
+
+    csv_text = res_csv_all.content.decode("utf-8-sig")
+    assert "ID,Fecha,Hora,Paciente,Correo,Cédula,Odontólogo,Servicio,Tarifa (COP),Estado,Satisfacción (1-5),Comentario Satisfacción" in csv_text
+    assert str(cita_1_id) in csv_text
+    assert str(cita_2_id) in csv_text
+    assert "Dra. Camila Reportes" in csv_text
+
+    res_csv_filtered = client.get(
+        "/api/admin/reports/appointments/csv?status=pending",
+        headers=admin_headers,
+    )
+    assert res_csv_filtered.status_code == 200
+    csv_filtered_text = res_csv_filtered.content.decode("utf-8-sig")
+    assert "2026-12-15" in csv_filtered_text
+    assert "2026-12-10" not in csv_filtered_text
+
+    # 6. Prueba directa del helper PDF con caracteres especiales XML (&, <)
+    direct_pdf = generate_appointments_summary_report_pdf(
+        appointments_data=[
+            {
+                "id": 99,
+                "date": date(2026, 12, 22),
+                "time": time(10, 30),
+                "client_name": "Ana & Pedro <Prueba>",
+                "client_cedula": "10101010",
+                "dentist_name": "Dr. Lopez & Asoc",
+                "service_name": "Ortodoncia & Estetica",
+                "status": "confirmed",
+                "satisfaction_rating": 4,
+            }
+        ],
+        stats_data={"total": 1, "confirmed": 1, "average_satisfaction": 4.0, "rated_count": 1},
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 31),
+    )
+    assert direct_pdf[:4] == b"%PDF"
+
 
