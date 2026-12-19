@@ -10,7 +10,6 @@ export function PaginaNosotros({ apiBaseUrl = 'http://localhost:8000/api' }) {
     direccion: 'Calle 127 # 19A - 44, Consultorio 502, Bogotá D.C.',
     email_contacto: 'contacto@dentalblanc.com',
   });
-  const [cargando, setCargando] = useState(true);
 
   useEffect(() => {
     let cancelado = false;
@@ -26,9 +25,6 @@ export function PaginaNosotros({ apiBaseUrl = 'http://localhost:8000/api' }) {
       })
       .catch(() => {
         // Mantiene valores predeterminados seguros
-      })
-      .finally(() => {
-        if (!cancelado) setCargando(false);
       });
 
     return () => {

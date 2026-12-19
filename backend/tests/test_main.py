@@ -341,7 +341,7 @@ def test_13_patient_cancels_own_appointment(client):
 
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-01", "time": "11:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "11:00:00"},
         headers=headers
     ).json()["id"]
 
@@ -371,7 +371,7 @@ def test_14_patient_cannot_cancel_others_appointment(client):
     ).json()["access_token"]
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-05", "time": "09:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "09:00:00"},
         headers={"Authorization": f"Bearer {token_victima}"}
     ).json()["id"]
 
@@ -509,7 +509,7 @@ def test_17_patient_cannot_change_status(client):
 
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-25", "time": "08:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "08:00:00"},
         headers=headers
     ).json()["id"]
 
@@ -562,7 +562,7 @@ def test_18_admin_invalid_status_rejected(client):
     ).json()["access_token"]
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-28", "time": "10:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "10:00:00"},
         headers={"Authorization": f"Bearer {patient_token}"}
     ).json()["id"]
 
@@ -680,7 +680,7 @@ def test_20_assign_dentist_by_admin_success(client):
 
     res_cita = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-29", "time": "14:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_3, "time": "14:00:00"},
         headers={"Authorization": f"Bearer {pat_token}"}
     )
     assert res_cita.status_code == 200
@@ -743,7 +743,7 @@ def test_21_assign_dentist_permissions_and_validations(client):
     # Crear cita
     res_cita = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-11-30", "time": "09:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "09:00:00"},
         headers={"Authorization": f"Bearer {non_admin_token}"}
     )
     cita_id = res_cita.json()["id"]
@@ -827,7 +827,7 @@ def test_22_download_appointment_pdf_success(client):
 
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-01", "time": "11:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "11:00:00"},
         headers={"Authorization": f"Bearer {pat_token}"}
     ).json()["id"]
 
@@ -884,7 +884,7 @@ def test_23_download_appointment_pdf_forbidden_for_other_users(client):
     ).json()["access_token"]
     cita_id = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-05", "time": "15:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "15:00:00"},
         headers={"Authorization": f"Bearer {token_a}"}
     ).json()["id"]
 
@@ -974,13 +974,13 @@ def test_24_dentist_appointments_agenda_filter(client):
 
     cita_1 = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-10", "time": "09:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "09:00:00"},
         headers={"Authorization": f"Bearer {pat_token}"}
     ).json()["id"]
 
     cita_2 = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-11", "time": "10:00:00"},
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "10:00:00"},
         headers={"Authorization": f"Bearer {pat_token}"}
     ).json()["id"]
 
@@ -1600,7 +1600,7 @@ def test_admin_appointments_summary_reports_pdf_and_csv(client):
     # Crear dos citas en fechas distintas
     res_c1 = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-10", "time": "09:00:00", "dentist_id": doctor.id},
+        json={"service_id": 1, "date": FECHA_FUTURA_1, "time": "09:00:00", "dentist_id": doctor.id},
         headers=pat_headers,
     )
     assert res_c1.status_code == 200
@@ -1608,7 +1608,7 @@ def test_admin_appointments_summary_reports_pdf_and_csv(client):
 
     res_c2 = client.post(
         "/api/appointments",
-        json={"service_id": 1, "date": "2026-12-15", "time": "11:00:00", "dentist_id": doctor.id},
+        json={"service_id": 1, "date": FECHA_FUTURA_2, "time": "11:00:00", "dentist_id": doctor.id},
         headers=pat_headers,
     )
     assert res_c2.status_code == 200
@@ -1688,8 +1688,8 @@ def test_admin_appointments_summary_reports_pdf_and_csv(client):
     )
     assert res_csv_filtered.status_code == 200
     csv_filtered_text = res_csv_filtered.content.decode("utf-8-sig")
-    assert "2026-12-15" in csv_filtered_text
-    assert "2026-12-10" not in csv_filtered_text
+    assert FECHA_FUTURA_2 in csv_filtered_text
+    assert FECHA_FUTURA_1 not in csv_filtered_text
 
     # 6. Prueba directa del helper PDF con caracteres especiales XML (&, <)
     direct_pdf = generate_appointments_summary_report_pdf(

@@ -192,28 +192,7 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
     }
   }, [token, usuario, tabActiva, cargarDatos]);
 
-  // Cargar Servicios cuando se selecciona la pestaña de servicios
-  useEffect(() => {
-    if (tabActiva === 'servicios' && token && usuario?.role === 'admin') {
-      cargarServicios();
-    }
-  }, [tabActiva]);
-
-  // Cargar Blogs cuando se selecciona la pestaña de blogs
-  useEffect(() => {
-    if (tabActiva === 'blogs' && token && usuario?.role === 'admin') {
-      cargarBlogs();
-    }
-  }, [tabActiva]);
-
-  // Cargar Información de la Clínica cuando se selecciona la pestaña nosotros
-  useEffect(() => {
-    if (tabActiva === 'nosotros' && token && usuario?.role === 'admin') {
-      cargarInfoClinica();
-    }
-  }, [tabActiva]);
-
-  async function cargarServicios() {
+  const cargarServicios = useCallback(async () => {
     setCargandoServicios(true);
     try {
       const res = await fetch(`${apiBaseUrl}/admin/services`, {
@@ -228,9 +207,9 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
     } finally {
       setCargandoServicios(false);
     }
-  }
+  }, [apiBaseUrl, token]);
 
-  async function cargarBlogs() {
+  const cargarBlogs = useCallback(async () => {
     setCargandoBlogs(true);
     try {
       const res = await fetch(`${apiBaseUrl}/admin/blogs`, {
@@ -245,9 +224,9 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
     } finally {
       setCargandoBlogs(false);
     }
-  }
+  }, [apiBaseUrl, token]);
 
-  async function cargarInfoClinica() {
+  const cargarInfoClinica = useCallback(async () => {
     setCargandoInfo(true);
     try {
       const res = await fetch(`${apiBaseUrl}/clinic-info`);
@@ -260,7 +239,28 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
     } finally {
       setCargandoInfo(false);
     }
-  }
+  }, [apiBaseUrl]);
+
+  // Cargar Servicios cuando se selecciona la pestaña de servicios
+  useEffect(() => {
+    if (tabActiva === 'servicios' && token && usuario?.role === 'admin') {
+      cargarServicios();
+    }
+  }, [tabActiva, token, usuario?.role, cargarServicios]);
+
+  // Cargar Blogs cuando se selecciona la pestaña de blogs
+  useEffect(() => {
+    if (tabActiva === 'blogs' && token && usuario?.role === 'admin') {
+      cargarBlogs();
+    }
+  }, [tabActiva, token, usuario?.role, cargarBlogs]);
+
+  // Cargar Información de la Clínica cuando se selecciona la pestaña nosotros
+  useEffect(() => {
+    if (tabActiva === 'nosotros' && token && usuario?.role === 'admin') {
+      cargarInfoClinica();
+    }
+  }, [tabActiva, token, usuario?.role, cargarInfoClinica]);
 
   // Asignar odontólogo tratante
   async function asignarOdontologo(citaId, dentistId) {
@@ -2182,11 +2182,11 @@ export function PanelAdmin({ token, usuario, apiBaseUrl, onVolverInicio }) {
 
 // Modal Integral de Observaciones de todos los roles y Satisfacción para el Administrador
 function ModalObservacionesAdmin({ cita, onCerrar, onGuardarAdminNotes }) {
-  if (!cita) return null;
-
-  const [adminNotes, setAdminNotes] = useState(cita.admin_notes || '');
+  const [adminNotes, setAdminNotes] = useState(cita?.admin_notes || '');
   const [guardando, setGuardando] = useState(false);
   const [guardadoExito, setGuardadoExito] = useState(false);
+
+  if (!cita) return null;
 
   const etiquetasSatisfaccion = {
     1: 'Muy insatisfecho',

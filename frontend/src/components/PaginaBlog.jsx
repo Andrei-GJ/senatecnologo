@@ -8,7 +8,6 @@ export function PaginaBlog({ alVerArticulo, apiBaseUrl = 'http://localhost:8000/
 
   useEffect(() => {
     let cancelado = false;
-    setCargando(true);
     fetch(`${apiBaseUrl}/blogs`)
       .then(res => {
         if (!res.ok) throw new Error('No fue posible cargar los artículos.');
